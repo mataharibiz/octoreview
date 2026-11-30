@@ -69,6 +69,30 @@ status=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$port/admin/")
 [ "$status" = 404 ] || fail "admin_off (HTTP $status; the console must be opt-in)"
 ok admin_off
 
+# A HEAD response carries no body (docs/spec.md section 5). gunicorn writes whatever the
+# application returns and Django's test client hides it, so send a raw HEAD inside the container
+# and count the bytes after the headers. Connection: close, or the read waits out gunicorn's
+# keepalive (gunicorn.conf.py). Prints "<status> <body bytes>".
+head_probe() {
+  docker exec "$name" python -c '
+import socket, sys
+request = f"HEAD {sys.argv[1]} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+data = b""
+with socket.create_connection(("127.0.0.1", 8000), timeout=10) as sock:
+    sock.sendall(request.encode())
+    while chunk := sock.recv(65536):
+        data += chunk
+headers, _, body = data.partition(b"\r\n\r\n")
+print(headers.split(b" ", 2)[1].decode(), len(body))
+' "$1"
+}
+# An /api/v1 GET operation accepts GET only, so HEAD answers 405 (TODOS PLT-15).
+probe=$(head_probe /api/v1/health/live) || fail "head (no answer from /api/v1/health/live)"
+read -r status bytes <<<"$probe"
+[ "$bytes" = 0 ] || fail "head (/api/v1/health/live: $bytes body bytes after a HEAD)"
+[ "$status" = 405 ] || fail "head (/api/v1/health/live answered $status)"
+ok head
+
 docker logs "$name" 2>&1 | grep -q '"Using worker: gthread"' || fail "gthread"
 ok gthread
 # Every log line is JSON (docs/spec.md section 16): no plain-text banner leaks into the stream.

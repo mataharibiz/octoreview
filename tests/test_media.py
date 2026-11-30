@@ -553,6 +553,29 @@ def test_download_ranges(ready_media, header, status, body, content_range):
         assert response.json()["error"]["code"] == "range_not_satisfiable"
 
 
+def test_ranged_head_closes_the_file(ready_media, monkeypatch):
+    # A HEAD never reads the ranged body, so the body itself must close the file when the
+    # response closes; a generator's finally block would not run (octoreview/api/media.py).
+    opened = []
+    open_file = files.open_file
+
+    def tracked_open(key):
+        handle = open_file(key)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(files, "open_file", tracked_open)
+    _review, media = ready_media
+    response = APIClient().head(urlsplit(media["url"]).path, HTTP_RANGE="bytes=0-3")
+
+    assert response.status_code == 206
+    assert response["Content-Range"] == f"bytes 0-3/{len(PNG)}"
+    assert response["Content-Length"] == "4"
+    assert b"".join(response.streaming_content) == b""
+    response.close()
+    assert len(opened) == 1 and opened[0].closed
+
+
 def test_download_token_errors(ready_media):
     _review, media = ready_media
     path = urlsplit(media["url"]).path

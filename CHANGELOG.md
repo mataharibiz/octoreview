@@ -39,6 +39,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `docs/deployment.md` drop the stale status, the Azure and GCS backends and "published images
   arrive later".
 
+### Fixed
+
+- A HEAD response no longer carries a body (#71). Under gunicorn the image sent the GET body
+  after a HEAD response's headers on every route; the tests did not see it because Django's test
+  client drops HEAD bodies itself. Headers, `Content-Length` included, are unchanged, and
+  `/api/v1` GET operations still answer HEAD with 405. A ranged HEAD on a local media file also
+  closes the file when the response ends, instead of at garbage collection.
+
 ## [1.0.0] - 2026-11-26
 
 ### Changed

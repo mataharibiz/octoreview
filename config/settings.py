@@ -93,6 +93,9 @@ INSTALLED_APPS = [
 # are CSRF-exempt (tests/console/test_rest_unaffected.py). WhiteNoise sits right after
 # SecurityMiddleware, as it documents, so a static hit skips the rest of the chain.
 MIDDLEWARE = [
+    # First, so it sees the final response: a HEAD response keeps its headers (the GET
+    # Content-Length included) and loses its body, which gunicorn would otherwise send.
+    "octoreview.core.head.HeadBodyMiddleware",
     "octoreview.core.middleware.RequestContextMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",

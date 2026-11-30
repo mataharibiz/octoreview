@@ -238,15 +238,18 @@ this file to `server/TODOS.md`. Each item was deferred by the 2026-11-18 /autopl
 - **Effort:** human S / CC S. **Priority:** P3.
 - **Trigger:** the next final release, or an operator asks for Releases.
 
-### DOC-2: A rendered API reference — DEFERRED
-- **What:** Redoc or Swagger UI built from `docs/openapi.yaml` and published to GitHub Pages.
-- **Why:** Integrators read the contract as YAML today.
-- **Pros:** A browsable reference with examples, from the file CI already checks.
-- **Cons:** A Pages deployment to own; a second place where the contract is shown.
-- **Context:** A hosted Redoc viewer pointed at the raw `docs/openapi.yaml` URL is a stopgap
-  that needs no deployment.
+### DOC-2: Publish the API reference to GitHub Pages — DEFERRED
+- **What:** Redoc built from the tagged `docs/openapi.yaml` and published to GitHub Pages.
+- **Why:** The server renders the reference at `/api/docs/` (#71), but an evaluator without a
+  running server reads the contract as YAML.
+- **Pros:** A browsable reference before installing anything, from the file CI already checks.
+- **Cons:** A Pages deployment to own; a second place where the contract is shown, which must
+  track the release tag.
+- **Context:** The server's pages (spec section 5.4) cover anyone with `make up`, `make run` or a
+  deployment. A hosted Redoc viewer pointed at the raw tagged file is a stopgap with no
+  deployment.
 - **Effort:** human S / CC S. **Priority:** P3.
-- **Trigger:** an integrator asks for a browsable reference.
+- **Trigger:** an evaluator asks for the reference without running a server.
 
 ### DEP-4: Production compose project name and bind address — DEFERRED
 - **What:** `name: octoreview-prod` in `deploy/docker/compose.yaml`, and the API port published
@@ -287,3 +290,66 @@ this file to `server/TODOS.md`. Each item was deferred by the 2026-11-18 /autopl
   as `review_collection` takes its create branch for any method other than GET, so every view
   needs a read-only HEAD test that checks grants as GET does.
 - **Effort:** human S / CC S. **Priority:** P3. **Trigger:** an operator asks for HEAD probes.
+
+### DOC-4: Per-operation SDK code samples in the API docs — DEFERRED
+- **What:** Go, PHP and JS calls per operation as `x-codeSamples`, built from
+  `docs/sdk-surface.yaml`.
+- **Why:** Integrators copy SDK calls, not raw HTTP.
+- **Pros:** Redoc renders `x-codeSamples` natively.
+- **Cons:** It either edits the contract the SDKs vendor or makes the served bytes differ from
+  `docs/openapi.yaml`.
+- **Context:** `/api/schema/` serves the authored file byte for byte (#71); start from
+  `docs/sdk-surface.yaml`. Start with the media upload workflow (signed URL, bytes to another
+  origin, completion call), which the SDKs wrap in `uploadFile` and the quickstarts already show.
+- **Effort:** human M / CC S. **Priority:** P3.
+- **Trigger:** an SDK user asks for per-operation examples.
+
+### DOC-5: Pre-fill tenant and application in Swagger's Try it out (development) — DEFERRED
+- **What:** A Swagger `requestInterceptor` on the development server fills `X-Tenant-ID` and
+  `application_id` from the dev env, without touching `docs/openapi.yaml`.
+- **Why:** Every call needs the key plus two hand-filled ids.
+- **Pros:** A first call in one click.
+- **Cons:** Development-only JavaScript in the template; it must never ship enabled in
+  production.
+- **Context:** Try it out is development-only by default (spec section 22).
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** an integrator reports the manual ids as friction.
+
+### DOC-7: Explicit `POST /reviews` request example — DEFERRED
+- **What:** One `application/json` example on `POST /reviews` in the quickstart's external-key
+  form (`application_id: storefront`, `entity_type: product`, `external_id: sku-quickstart`, an
+  `author_id`, a `rating`).
+- **Why:** Swagger's generated sample sends `entity_id` with `external_id` and fails validation,
+  so Try it out's first write fails.
+- **Pros:** Try it out's default body succeeds, and Redoc shows a request that works.
+- **Cons:** A contract byte change (an example only; no SDK job fails).
+- **Context:** Kept apart from #71's opening edit, which changes description text and tag order
+  only. Start from `scripts/quickstart.sh:58`.
+- **Depends on:** nothing. **Effort:** human S / CC S. **Priority:** P2.
+- **Trigger:** the next contract change, or a report of the failing sample.
+
+### DOC-8: Headless browser smoke for the docs pages — DEFERRED
+- **What:** A CI step that loads both pages from the built image in a headless browser and
+  asserts the mount nodes fill, no same-origin request fails and the only console error is the
+  CSP refusing `cdn.redoc.ly`.
+- **Why:** The curl smoke never runs the JavaScript, and Dependabot auto-merges sidecar bumps
+  after a 7-day cooldown, so a bundle that throws reaches `:edge` before the release check.
+- **Pros:** Pre-merge evidence for bundle bumps without a human queue.
+- **Cons:** A browser in CI (a download, flake handling); `make check` stays toolchain-only, so
+  it belongs in the `docker` job or `make release-check`.
+- **Context:** `tests/openapi/test_upstream_assets.py` catches renamed classes and mount nodes;
+  this catches runtime errors. Start from the smoke's `docs` step.
+- **Depends on:** nothing. **Effort:** human M / CC S. **Priority:** P3.
+- **Trigger:** a sidecar bump breaks a page on `:edge`.
+
+### DEP-5: Strict boolean environment variables — DEFERRED
+- **What:** `env_bool` raises `ImproperlyConfigured` naming the variable and the accepted values
+  for anything other than true/false/1/0/yes/no/on/off.
+- **Why:** `OCTOREVIEW_API_DOCS_ENABLED=ture` (or the same typo in any flag) silently reads as
+  false, against "every boot error names the variable and the fix" (`docs/deployment.md`).
+- **Pros:** A typo fails the boot with the fix.
+- **Cons:** A value that boots today may stop booting; a CHANGELOG upgrade line.
+- **Context:** One function in `config/settings.py`; every flag shares it, so #71 kept it.
+  `make run`'s banner restates its true values until then.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** a misconfigured flag reported in an issue.

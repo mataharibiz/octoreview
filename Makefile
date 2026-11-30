@@ -83,6 +83,11 @@ dev-env: ## Copy .octoreview-dev.env (base URL, demo key, tenant, application) o
 	@docker compose cp octoreview:/var/lib/octoreview/dev/.octoreview-dev.env .octoreview-dev.env 2>/dev/null || \
 		{ echo "make dev-env: the stack is not running; start it with make up" >&2; exit 1; }
 	@echo "wrote .octoreview-dev.env (git-ignored; holds the demo key)"
+	@# Names the docs only when the running stack serves them (a 302 to Redoc): a stack started
+	@# with OCTOREVIEW_API_DOCS_ENABLED=false, or on the 1.0.0 image, gets no dead link.
+	@base=$$(sed -n 's/^OCTOREVIEW_BASE_URL=//p' .octoreview-dev.env); \
+		status=$$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$$base/api/docs/" 2>/dev/null); \
+		if [ "$$status" = 302 ]; then echo "API reference: $$base/api/docs/"; fi
 
 # `make run` (README "Local development without Docker"): the server on 127.0.0.1 without
 # Docker, on SQLite with media on the local backend. It turns DEBUG on and seeds an all-scope demo
@@ -102,12 +107,18 @@ RUN_ENV = env -u DATABASE_URL -u PORT \
 	OCTOREVIEW_PUBLIC_BASE_URL=$(call run_value,OCTOREVIEW_PUBLIC_BASE_URL,http://127.0.0.1:$(RUN_PORT)) \
 	DJANGO_ALLOWED_HOSTS=$(call run_value,DJANGO_ALLOWED_HOSTS,127.0.0.1$(comma)localhost) \
 	OCTOREVIEW_OUTBOX_TRANSPORT=$(call run_value,OCTOREVIEW_OUTBOX_TRANSPORT,logging) \
+	OCTOREVIEW_API_DOCS_TRY_IT_OUT=$(call run_value,OCTOREVIEW_API_DOCS_TRY_IT_OUT,true) \
 	$(if $(RUN_DATABASE_URL),DATABASE_URL='$(RUN_DATABASE_URL)')
-# The banner names the database engine and host, never the user or password in DATABASE_URL.
+# The banner names the database engine and host, never the user or password in DATABASE_URL, and
+# the docs URL while the docs are on: OCTOREVIEW_API_DOCS_ENABLED unset, empty, or one of
+# env_bool's true values (config/settings.py; strict parsing is TODOS DEP-5).
 RUN_BANNER = import os, urllib.parse as p; \
 	u = p.urlsplit(os.environ.get("DATABASE_URL") or "sqlite:///db.sqlite3"); \
 	db = "postgresql at " + u.netloc.rpartition("@")[2] + u.path if u.scheme.startswith("postgres") else u.scheme + " (" + u.path[1:] + ")"; \
-	print("make run: database " + db + ", " + os.environ["OCTOREVIEW_PUBLIC_BASE_URL"] + ", storage " + os.environ["OCTOREVIEW_STORAGE_BACKEND"])
+	base = os.environ["OCTOREVIEW_PUBLIC_BASE_URL"]; \
+	flag = os.environ.get("OCTOREVIEW_API_DOCS_ENABLED", ""); \
+	docs = not flag or flag.strip().lower() in {"1", "true", "yes", "on"}; \
+	print("make run: database " + db + ", " + base + ", storage " + os.environ["OCTOREVIEW_STORAGE_BACKEND"] + (", docs " + base + "/api/docs/" if docs else ""))
 # SO_REUSEADDR as runserver sets it: a port in TIME_WAIT is free, one with a listener is not.
 RUN_PORT_PROBE = import socket, sys; s = socket.socket(); \
 	s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1])))

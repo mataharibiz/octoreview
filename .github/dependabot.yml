@@ -9,6 +9,14 @@ updates:
       - "dependencies"
     # Bumps uv.lock only; widening a pyproject range stays a reviewed change.
     versioning-strategy: lockfile-only
+    # drf-spectacular and its sidecar ship the JavaScript the docs pages run on the API's origin
+    # (and the console's, when it is on), and their bumps auto-merge on green CI. Waiting 7 days
+    # after a release gives a compromised upstream bundle time to be pulled first (docs/spec.md
+    # section 5.4, accepted risk). Security updates skip the wait.
+    cooldown:
+      default-days: 7
+      include:
+        - "drf-spectacular*"
     groups:
       python-packages:
         applies-to: version-updates

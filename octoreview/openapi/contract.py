@@ -12,8 +12,6 @@ from pathlib import Path
 import yaml
 from django.conf import settings
 from django.urls import URLPattern, URLResolver, get_resolver
-from openapi_spec_validator import validate
-from openapi_spec_validator.validation.exceptions import OpenAPIValidationError
 
 from octoreview.core.errors import ERROR_CODES
 from octoreview.events.services import EVENT_TYPES
@@ -88,6 +86,12 @@ def operation_parameters(document: dict, operation_id: str) -> tuple[list[str], 
 def check_document(document: dict) -> list[str]:
     """Valid OpenAPI 3.1 (the validator also refuses duplicate operationIds), and every
     operation has an operationId: the SDK surface and the contract gates key on it."""
+
+    # Imported here, not at module level: the validator is a dev dependency the image never
+    # installs, and the server must be able to import this package's runtime modules (the docs
+    # views) without it (tests/openapi/test_docs.py, the runtime import guard).
+    from openapi_spec_validator import validate
+    from openapi_spec_validator.validation.exceptions import OpenAPIValidationError
 
     try:
         validate(document)

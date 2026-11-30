@@ -15,6 +15,7 @@ keeps it, the error catalog, the event catalog and the SDK surface in step with 
 - [Agent rules](AGENTS.md): product rules, gates and the development pipeline
 - [Architecture](docs/architecture.md): layer map, module ownership and octonomy copy provenance
 - [OpenAPI contract](docs/openapi.yaml): every /api/v1 operation, request and response schema; the SDKs vendor it
+- API reference on a running server (not files in this repository): /api/schema/ serves docs/openapi.yaml, /api/docs/redoc/ and /api/docs/swagger/ render it, /api/docs/ leads to Redoc
 - [Error codes](docs/errors.md): one section per error code with status, details, fix and recovery
 - [Events](docs/events.md): the outbox envelope, webhook signature and every event payload
 - [SDK surface](docs/sdk-surface.yaml): each operation's Go, PHP and JS method, retry class and parameters ([table](docs/sdk-surface.md))

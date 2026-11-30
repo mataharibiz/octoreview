@@ -1,0 +1,30 @@
+{% extends "drf_spectacular/redoc.html" %}
+{% load static %}
+{% comment %} Redoc with no third-party request (copied from octonomy 82bcd0d, docs/architecture.md).
+
+   Only the head block is replaced: upstream's preconnects to fonts.googleapis.com and
+   fonts.gstatic.com and its Google Fonts stylesheet are dropped, so the page renders in the
+   browser's sans-serif. It is reached by its own name, not by shadowing
+   drf_spectacular/redoc.html: the app template loader resolves in INSTALLED_APPS order, where
+   drf_spectacular precedes octoreview.openapi. The icon is the sidecar's Swagger favicon, so
+   the browser does not ask for /favicon.ico (a 404).
+
+   The body keeps upstream's "if settings" branch (REDOC_UI_SETTINGS is set, so Redoc.init
+   fills #redoc-container) after the fallback. The CSP refuses Redoc's
+   https://cdn.redoc.ly/redoc/logo-mini.svg on purpose, and the bundle's onError drops the
+   image, so that console error is expected. {% endcomment %}
+{% block head %}
+    <title>{{ title|default:"Redoc" }}</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="{% static 'drf_spectacular_sidecar/swagger-ui-dist/favicon-32x32.png' %}">
+    <style>
+      {# Redoc doesn't change outer page styles. #}
+      body { margin: 0; padding: 0; }
+{% include "openapi/_docs_style.html" %}
+    </style>
+{% endblock head %}
+{% block body %}
+    {% include "openapi/_fallback.html" %}
+    {{ block.super }}
+{% endblock body %}

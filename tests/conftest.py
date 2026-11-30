@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import importlib
 import os
 import uuid
 from types import SimpleNamespace
 
 import pytest
 from django.db import connection
+from django.urls import clear_url_caches
 from rest_framework.test import APIClient
 
 from octoreview.service_auth.services import create_service_client_token
+
+
+def reload_urlconf() -> None:
+    """Rebuild `config/urls.py`, which reads ADMIN_ENABLED and API_DOCS_ENABLED at import."""
+
+    clear_url_caches()
+    importlib.reload(importlib.import_module("config.urls"))
 
 
 @pytest.fixture(autouse=True)

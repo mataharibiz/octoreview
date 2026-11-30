@@ -20,8 +20,10 @@ template.
 - The entrypoint runs `manage.py check` and exits on a configuration error instead of serving.
   Every boot error names the variable and the fix.
 - `make docker-smoke` (the CI `docker` job) checks all of the above, starts the container, and
-  asserts that both health endpoints answer, a HEAD response carries no body, and every log line
-  is JSON.
+  asserts that both health endpoints answer, the schema and docs pages serve self-hosted assets
+  under their CSP with Try it out off (`docs`), a HEAD response carries no body and the schema's
+  `Content-Length` (`head`), and every log line is JSON. With the admin on and the docs off, it
+  checks the console's login page and stylesheet and the docs routes' JSON 404 (`docs_off`).
 
 ## Running it
 
@@ -54,7 +56,29 @@ docker run --rm <same environment> octoreview:local python manage.py migrate --n
 
 **The admin console.** Off by default; `OCTOREVIEW_ADMIN_ENABLED=true` mounts it at `/admin/`
 for superusers ([`operations.md`](operations.md) "Admin console"). Its static files are collected
-at build time and served by the app (WhiteNoise), so nothing else needs to serve `/static/`.
+at build time and served by the app (WhiteNoise), so nothing else needs to serve `/api/static/`.
+
+**The API reference.** On by default, because the contract is public
+([`spec.md`](spec.md) section 5.4). `/api/docs/redoc/` (Redoc) is for reading and searching the
+reference; `/api/docs/swagger/` (Swagger UI) is for exploring and calling endpoints; `/api/docs/`
+leads to Redoc, and `/api/schema/` serves `docs/openapi.yaml` itself. None needs a key.
+- The pages load their assets from `/api/static/` on the same host and carry a CSP that blocks
+  every third-party host, so any proxy or ingress that routes `/api/` serves them.
+- Swagger's "Try it out" is off unless `OCTOREVIEW_API_DOCS_TRY_IT_OUT=true`; while it is off,
+  the page is a read-only reference with no Authorize button. Keep it off in production: service
+  keys stay on your backend. `manage.py check --deploy` warns (`octoreview.W002`) when it is on
+  with DEBUG off.
+- `OCTOREVIEW_API_DOCS_ENABLED=false` turns the pages and the schema route off (the JSON 404).
+- Page weight: a Swagger view fetches about 2.0 MB of JavaScript and CSS (0.54 MB gzipped), a
+  Redoc view about 1.1 MB (0.33 MB); WhiteNoise serves precompressed files with a 60-second
+  `max-age`. On a public host, cache `/api/static/` at the edge or in the proxy: otherwise every
+  page view pulls those bytes from the app's gthread workers, and a compose deployment without a
+  proxy buffers no slow client.
+
+> **Upgrading to a release with the docs pages.** Static files move from `/static/` to
+> `/api/static/`, so a proxy that routes `/api/` serves the pages and the console's assets with no
+> change, and a proxy rule written for `/static/` can go. `OCTOREVIEW_API_DOCS_ENABLED=false`
+> turns the pages off.
 
 **Health.** `GET /api/v1/health/live` answers while the process serves.
 `GET /api/v1/health/ready` also checks the database; it never calls storage, so a storage blip
@@ -142,7 +166,11 @@ the ConfigMap's `DJANGO_ALLOWED_HOSTS` keeps. The Ingress (ingress-nginx annotat
 
 **Upgrading.** Every manifest names the same image tag (`make version-check` enforces it at
 release). Delete and re-apply the migrate Job with the new tag and wait for it, then apply the
-Deployment and the CronJobs.
+edited ConfigMap, the Deployment and the CronJobs. Pods read the environment at start, so after a
+ConfigMap-only change run `kubectl -n octoreview rollout restart deployment/octoreview`. The
+docs pages need no Ingress change (they sit under `/api/`); to confirm, fetch one asset through
+the public host, for example
+`curl -sI https://reviews.example.com/api/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css`.
 
 ## Single host with Docker
 
@@ -162,3 +190,18 @@ Stop the development stack before this one on the same host, because both publis
 `127.0.0.1:8000`.
 
 After either deployment, run the smoke test ([`operations.md`](operations.md) "Smoke test").
+
+## Troubleshooting
+
+- **404 on `/api/docs/`.** The docs are off (`OCTOREVIEW_API_DOCS_ENABLED=false`), or the image
+  predates them (`1.0.0`). With DEBUG off, the JSON 404's message names the path.
+- **A blank docs page.** The static files were not collected (an `/api/static/` file answers 404,
+  with a message saying so), or a bundle fails to start (the browser console says which). The
+  page itself says so after 10 seconds and links `/api/schema/`.
+- **`octoreview.E001`: docs/openapi.yaml not found.** The docs routes serve that file, so the
+  check fails while the docs are on and it is missing. The entrypoint runs the check before every
+  command, so the migrate Job and the CronJobs stop with it. Ship `docs/` in the image (the
+  published image does), or set `OCTOREVIEW_API_DOCS_ENABLED=false`.
+- **`octoreview.W002`: Try it out is on with DEBUG off.** It shows under
+  `manage.py check --deploy`. Set `OCTOREVIEW_API_DOCS_TRY_IT_OUT=false` in production; on a
+  staging server that wants Try it out, the warning is expected.

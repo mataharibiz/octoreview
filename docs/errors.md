@@ -161,7 +161,9 @@ media item that no longer exists.
 **Status:** 404 · **Retryable:** no
 
 **Meaning:** The resource does not exist, or exists outside the key's tenant, application or
-namespace. A revoked or invisible media URL also answers 404.
+namespace. A revoked or invisible media URL also answers 404. A path that matches no route
+answers this code too, with a message naming the path; check the path. With the docs turned off,
+`/api/docs/` is such a path.
 
 **Details:** `scope`: the `tenant_id`, `application_id`, `namespace_type` and `namespace_id` the
 lookup searched (null when not sent). Absent on the local media URL paths.
@@ -181,7 +183,9 @@ lookup searched (null when not sent). Absent on the local media URL paths.
 
 **Details:** none.
 
-**Fix:** Use a method `docs/openapi.yaml` lists for the path.
+**Fix:** Use a method `docs/openapi.yaml` lists for the path. The docs routes (`/api/schema/`,
+`/api/docs/...`) are not in `docs/openapi.yaml`; they accept GET and HEAD, as the `Allow` header
+says.
 
 **Recovery:** Not retryable as is.
 
@@ -193,7 +197,9 @@ lookup searched (null when not sent). Absent on the local media URL paths.
 
 **Details:** none.
 
-**Fix:** Send `Accept: application/json`, or omit the header.
+**Fix:** Send `Accept: application/json`, or omit the header. On a docs page
+(`/api/docs/swagger/`, `/api/docs/redoc/`), send `Accept: text/html`, or fetch `/api/schema/` for
+the contract.
 
 **Recovery:** Not retryable as is.
 

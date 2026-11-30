@@ -75,6 +75,8 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "rest_framework",
     "drf_spectacular",
+    # The Swagger UI and Redoc bundles the docs pages serve (docs/spec.md section 5.4).
+    "drf_spectacular_sidecar",
     "octoreview.core",
     "octoreview.service_auth",
     "octoreview.audit",
@@ -134,15 +136,23 @@ UNFOLD = {
     "SITE_URL": "https://github.com/octoverse-id/octoreview",
 }
 
-# Bundled static files only (the admin's), collected into the image and served by WhiteNoise.
-# Compressed but not manifest-hashed, so a page renders even where collectstatic never ran
-# (tests, `runserver`); WhiteNoise then serves from the app finders when DEBUG is on.
-STATIC_URL = "/static/"
+# Bundled static files only (the admin console's and the API docs' bundles), collected into the
+# image and served by WhiteNoise. Compressed but not manifest-hashed, so a page renders even where
+# collectstatic never ran (tests, `runserver`); WhiteNoise then serves from the app finders when
+# DEBUG is on. Under /api/ so the docs bundles and the console's assets load through any proxy or
+# ingress that already routes /api/: an upgrade needs no new route (docs/spec.md section 5.4).
+# Fixed, never configurable, so it is always same-origin, which the docs CSP relies on
+# (octoreview/openapi/views.py).
+STATIC_URL = "/api/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
 }
+# Ported from octonomy (docs/architecture.md). WhiteNoise sends Access-Control-Allow-Origin: *
+# on every static file by default. The files are public under /api/static/, and only the
+# same-origin console and docs pages use them, so no other origin needs to read them.
+WHITENOISE_ALLOW_ALL_ORIGINS = False
 
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
@@ -178,7 +188,32 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "Octoreview API",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    # The docs pages (docs/spec.md section 5.4) load their bundles from this deployment.
+    "SWAGGER_UI_DIST": "SIDECAR",
+    "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
+    "REDOC_DIST": "SIDECAR",
+    # validatorUrl None drops the badge that sends the schema URL to swagger.io. The last two are
+    # Swagger UI's defaults, pinned so an upgrade cannot store a pasted key in localStorage or
+    # load a spec named in the page's query string. Try it out is set per request
+    # (SelfHostedSwaggerView).
+    "SWAGGER_UI_SETTINGS": {
+        "deepLinking": True,
+        "displayOperationId": True,
+        "validatorUrl": None,
+        "persistAuthorization": False,
+        "queryConfigEnabled": False,
+    },
+    # Redoc's Download button saves openapi.yaml, not a file named after /api/schema/. A non-empty
+    # setting also switches the upstream template to Redoc.init and the #redoc-container node.
+    "REDOC_UI_SETTINGS": {"downloadFileName": "openapi.yaml"},
 }
+
+# The schema and docs routes (docs/spec.md section 5.4). On by default: the contract is public.
+# Try it out is off unless opted in, because a production page should not invite pasting a
+# service key into a browser (section 22). Both parse like every other flag (strict parsing is
+# TODOS DEP-5).
+API_DOCS_ENABLED = env_bool("OCTOREVIEW_API_DOCS_ENABLED", True)
+API_DOCS_TRY_IT_OUT = env_bool("OCTOREVIEW_API_DOCS_TRY_IT_OUT", False)
 
 # Service keys (docs/spec.md section 2). Only a peppered HMAC of each key is stored.
 SERVICE_TOKEN_PEPPER = require_secret(

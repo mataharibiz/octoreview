@@ -1,0 +1,3 @@
+{% comment %} Before the mount node and the parser-blocking bundle scripts, so it renders while they
+   download, and stays when they never run. {% endcomment %}
+<div class="octoreview-fallback"><p>Loading the API reference.</p><p class="octoreview-later">Still blank? The page's scripts did not load or failed to start; the browser console says which. If files under /api/static/ answer 404, the image's static files were not collected (docs/deployment.md). The contract itself is at <a href="{% url 'openapi-schema' %}">/api/schema/</a>.</p></div>

@@ -27,10 +27,18 @@ _SIGNED_PARAM = re.compile(
 )
 _BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9_\-.]+", re.IGNORECASE)
 _SERVICE_KEY = re.compile(r"\bocr_[0-9a-f]{8}_[A-Za-z0-9_\-]+")
+# A signed media token outside the two token paths, for example in a mistyped route
+# (/api/v1/media-file/<token>) that the 404 message echoes: the kid.payload.signature form
+# octoreview/media/tokens.py issues, three base64url parts joined by dots, the last two at least
+# 16 characters. Versions (1.0.0), UUIDs and dotted module names have shorter parts or no dots.
+_TOKEN_SHAPE = re.compile(
+    r"(?<![A-Za-z0-9_\-.])[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}(?![A-Za-z0-9_\-.])"
+)
 
 
 def scrub(text: str) -> str:
     text = _TOKEN_PATH.sub(r"\1<redacted>", text)
+    text = _TOKEN_SHAPE.sub("<redacted>", text)
     text = _SIGNED_PARAM.sub(r"\1<redacted>", text)
     text = _BEARER.sub(r"\1<redacted>", text)
     return _SERVICE_KEY.sub("ocr_<redacted>", text)

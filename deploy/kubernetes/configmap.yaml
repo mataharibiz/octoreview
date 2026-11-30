@@ -22,6 +22,10 @@ data:
   OCTOREVIEW_OUTBOX_TRANSPORT: "webhook"
   OCTOREVIEW_WEBHOOK_URL: "https://hooks.example.com/octoreview"
   OCTOREVIEW_ADMIN_ENABLED: "false"
+  # The API reference at /api/docs/ (docs/spec.md section 5.4); "false" turns the pages off.
+  OCTOREVIEW_API_DOCS_ENABLED: "true"
+  # Swagger's "Try it out" stays off in production: service keys stay on the backend (spec 22).
+  OCTOREVIEW_API_DOCS_TRY_IT_OUT: "false"
   OCTOREVIEW_LOG_LEVEL: "INFO"
   WEB_CONCURRENCY: "2"
   GUNICORN_THREADS: "8"

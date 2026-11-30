@@ -18,12 +18,30 @@ only the unfold site base, never ``django.contrib.auth.admin``: that would re-en
 from __future__ import annotations
 
 from django.http import HttpRequest
+from django.urls import NoReverseMatch, reverse
 from unfold.sites import UnfoldAdminSite
 
 
 class OctoreviewAdminSite(UnfoldAdminSite):
     """Superuser-only admin site; branding comes from ``settings.UNFOLD``."""
 
+    # Links the API docs pages on the home page (docs/spec.md section 13), not in unfold's site
+    # dropdown, whose toggle keyboard users cannot open and which unlinks the brand from home.
+    index_template = "console/index.html"
+
     def has_permission(self, request: HttpRequest) -> bool:
         user = getattr(request, "user", None)
         return bool(user is not None and user.is_active and user.is_superuser)
+
+    def index(self, request, extra_context=None):
+        # Follows the routes, not settings.API_DOCS_ENABLED: the URLconf is built at import, so
+        # a setting that disagrees with it cannot raise NoReverseMatch on the console home.
+        try:
+            reverse("redoc")
+        except NoReverseMatch:
+            api_docs_enabled = False
+        else:
+            api_docs_enabled = True
+        return super().index(
+            request, {"api_docs_enabled": api_docs_enabled, **(extra_context or {})}
+        )

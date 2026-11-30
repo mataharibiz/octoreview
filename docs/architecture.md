@@ -17,7 +17,7 @@ this with import-linter (`[tool.importlinter]` in `pyproject.toml`).
 | | `octoreview.entities` | Entities, application settings, rating aggregates (release line 1) |
 | | `octoreview.service_auth` | Service clients, grants, key hashing, the DRF permission class, token commands |
 | | `octoreview.audit`, `octoreview.events` | Audit log; transactional outbox, dispatcher and transports |
-| bottom | `octoreview.core` | Request ids, error envelope and code registry, pagination, namespace parsing, grant predicates, JSON logging, metrics |
+| bottom | `octoreview.core` | Request ids, HEAD body removal (`core/head.py`, written here), error envelope and code registry, pagination, namespace parsing, grant predicates, JSON logging, metrics |
 
 `config/` holds settings (`settings.py`, `settings_pytest.py`), the root URLconf (which mounts
 `/admin/` only when `OCTOREVIEW_ADMIN_ENABLED`), and the admin site wiring (`admin.py`,
@@ -26,6 +26,8 @@ this with import-linter (`[tool.importlinter]` in `pyproject.toml`).
 ## Request path
 
 ```text
+HeadBodyMiddleware         a HEAD response keeps its headers and loses its body (first in MIDDLEWARE)
+        │
 RequestContextMiddleware   request id (100-char rule), tenant header, route-template request log
         │
 DRF view (octoreview.api)  @require_scopes declares the scope per method
@@ -72,4 +74,4 @@ lands in one of these modules, check the sibling service in the same PR (AGENTS.
 | `console/admin.py` (service clients, grants, audit, outbox) | `service_auth/admin.py`, `audit/admin.py`, `events/admin.py` | octoreview's audit and outbox columns; the same safe-field allowlist for service clients |
 | `console/checks.py` (`octoreview.W001`) | `core/checks.py` (`octonomy.W001`) | wording |
 | `tests/console/conftest.py` | `tests/admin/conftest.py` | `console` and `root_client` fixtures |
-| `ci.yml` job `docker` | `ci.yml` job `docker` | the smoke steps live in `scripts/docker-smoke.sh` (`make docker-smoke`) and add non-root, no-dev-tools, s3-extra, fail-closed, ready-after-migrate, gthread and all-JSON-log checks |
+| `ci.yml` job `docker` | `ci.yml` job `docker` | the smoke steps live in `scripts/docker-smoke.sh` (`make docker-smoke`) and add non-root, no-dev-tools, s3-extra, fail-closed, ready-after-migrate, HEAD-without-body, gthread and all-JSON-log checks |

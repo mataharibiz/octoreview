@@ -278,6 +278,31 @@ def media_upload(request, token):
 media_upload.http_methods = ("PUT",)
 
 
+class _RangeBody:
+    """The bytes of one range of an open file; close() closes the file.
+
+    Django registers a streaming body's close() as a resource closer and calls it when the server
+    closes the response. A generator would close the file in a finally block instead, which never
+    runs when nothing iterates it, and a HEAD response is never iterated (HeadBodyMiddleware), so
+    the file would stay open until garbage collection.
+    """
+
+    def __init__(self, handle, length: int):
+        self._handle = handle
+        self._remaining = length
+
+    def __iter__(self):
+        while self._remaining > 0:
+            chunk = self._handle.read(min(UPLOAD_CHUNK, self._remaining))
+            if not chunk:
+                return
+            self._remaining -= len(chunk)
+            yield chunk
+
+    def close(self):
+        self._handle.close()
+
+
 def _parse_range(header: str | None, size: int):
     """Return (start, end) inclusive, None for a full response, or "invalid" for 416."""
 
@@ -345,20 +370,9 @@ def media_file(request, token):
         start, end = byte_range
         handle.seek(start)
         length = end - start + 1
-
-        def body():
-            remaining = length
-            try:
-                while remaining > 0:
-                    chunk = handle.read(min(UPLOAD_CHUNK, remaining))
-                    if not chunk:
-                        return
-                    remaining -= len(chunk)
-                    yield chunk
-            finally:
-                handle.close()
-
-        response = StreamingHttpResponse(body(), status=206, content_type=media.content_type)
+        response = StreamingHttpResponse(
+            _RangeBody(handle, length), status=206, content_type=media.content_type
+        )
         response["Content-Range"] = f"bytes {start}-{end}/{size}"
         response["Content-Length"] = str(length)
     response["Accept-Ranges"] = "bytes"

@@ -20,7 +20,8 @@ template.
 - The entrypoint runs `manage.py check` and exits on a configuration error instead of serving.
   Every boot error names the variable and the fix.
 - `make docker-smoke` (the CI `docker` job) checks all of the above, starts the container, and
-  asserts that both health endpoints answer and every log line is JSON.
+  asserts that both health endpoints answer, a HEAD response carries no body, and every log line
+  is JSON.
 
 ## Running it
 

@@ -274,3 +274,16 @@ this file to `server/TODOS.md`. Each item was deferred by the 2026-11-18 /autopl
 - **Context:** Found by the README review's Eng phase; pre-existing.
 - **Effort:** human S / CC S. **Priority:** P3.
 - **Trigger:** the next edit to spec section 3.6 or 5.
+
+## Added by the API docs review (2026-11-27)
+
+### PLT-15: HEAD on GET API operations — DEFERRED
+- **What:** `/api/v1` GET operations answer HEAD with the GET status and headers and no body, for
+  proxies and monitors that probe with HEAD.
+- **Why:** DRF's `@api_view(["GET"])` lists only GET and OPTIONS, so HEAD answers 405 today
+  (`docs/spec.md` section 5). `HeadBodyMiddleware` already drops HEAD bodies (#71).
+- **Pros:** A HEAD probe against `/api/v1/health/live` works.
+- **Cons:** `contract._view_methods` and each view's method list change. A mixed-method view such
+  as `review_collection` takes its create branch for any method other than GET, so every view
+  needs a read-only HEAD test that checks grants as GET does.
+- **Effort:** human S / CC S. **Priority:** P3. **Trigger:** an operator asks for HEAD probes.

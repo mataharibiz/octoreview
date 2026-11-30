@@ -327,6 +327,10 @@ The OpenAPI document is `docs/openapi.yaml`.
   20 and max 100, `offset` max 10000, ties sorted by `id`. Cursor pagination is deferred (TODOS PLT-9).
 - **Routes:** `/entities/{id}` and `/reviews/{id}` use Django's `<uuid:...>` converter, so
   `/entities/lookup` and `/entities/ratings/query` never collide with them.
+- **HEAD:** a HEAD response never carries a body, on any route. An operation accepts only the
+  methods its row below lists, so HEAD on a GET operation answers 405 (HEAD support there is
+  deferred, TODOS PLT-15). The local media download (`/media-files/{token}`) and static files
+  answer HEAD with the GET status and headers.
 
 | Method | Path | Scope |
 | --- | --- | --- |
@@ -1165,8 +1169,9 @@ d17b) is report-only: it prints p50/p95 per endpoint against these budgets and n
   executes it in full and opens an issue on failure.
 - **`docker`.** Builds the image with Buildx (GitHub Actions cache, SHA-pinned actions, no
   registry credential) and runs `make docker-smoke`: non-root, the s3 extra present, no dev tools,
-  `manage.py check`, fail-closed startup, live and ready health after `migrate`, `gthread` workers
-  and an all-JSON log stream. [`deployment.md`](deployment.md) documents the image.
+  `manage.py check`, fail-closed startup, live and ready health after `migrate`, a HEAD response
+  with no body (a raw HEAD inside the container), `gthread` workers and an all-JSON log stream.
+  [`deployment.md`](deployment.md) documents the image.
 - **`compose-quickstart`.** Runs `make compose-quickstart` on a clean runner: `docker compose up`
   and the curl quickstart (`scripts/quickstart.sh`: review, photo upload, rating, photo URL) within
   5 minutes, three times (a clean local stack, a second run against the same volumes, a clean

@@ -41,7 +41,8 @@ restating it.
 ## API Rules
 
 - REST (`/api/v1`) is the only API surface in v1. No GraphQL.
-- Maintain OpenAPI coverage for every public endpoint (`docs/openapi.yaml`).
+- Maintain OpenAPI coverage for every public `/api/v1` endpoint (`docs/openapi.yaml`); the
+  schema and docs routes are not API operations (spec section 5.4).
 - Errors use the octonomy envelope (`error.code`, `error.message`, `error.details`,
   `error.request_id`) plus `doc_url` and `retryable`.
 - Lists use limit/offset with the `{data, pagination}` envelope.

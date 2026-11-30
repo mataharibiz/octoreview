@@ -329,8 +329,8 @@ The OpenAPI document is `docs/openapi.yaml`.
   `/entities/lookup` and `/entities/ratings/query` never collide with them.
 - **HEAD:** a HEAD response never carries a body, on any route. An operation accepts only the
   methods its row below lists, so HEAD on a GET operation answers 405 (HEAD support there is
-  deferred, TODOS PLT-15). The local media download (`/media-files/{token}`) and static files
-  answer HEAD with the GET status and headers.
+  deferred, TODOS PLT-15). The local media download (`/media-files/{token}`), the schema and docs
+  routes (5.4) and static files answer HEAD with the GET status and headers.
 
 | Method | Path | Scope |
 | --- | --- | --- |
@@ -455,6 +455,48 @@ author; on a list it is already filtered to that author.
 - **SDKs:** they ship conditional reads (`ifNoneMatch`, a typed not-modified result) from `0.1.0`,
   so turning ETags on is additive.
 - **Signed URLs vs page caching:** cached pages should use public-CDN mode (section 8).
+
+### 5.4 Schema and docs routes
+
+Outside `/api/v1`, the server serves the contract and two pages that render it. They are not API
+operations, like `/admin/`: they sit outside `docs/openapi.yaml` and outside the SDK surface, and
+none needs a key. `OCTOREVIEW_API_DOCS_ENABLED=false` removes all of them (section 15).
+
+| Path | Answer |
+| --- | --- |
+| `GET /api/schema/` | the bytes of `docs/openapi.yaml`, as `application/yaml; charset=utf-8` |
+| `GET /api/docs/redoc/` | Redoc, to read and search the reference |
+| `GET /api/docs/swagger/` | Swagger UI, to explore and call endpoints |
+| `GET /api/docs/` | 302 to `/api/docs/redoc/` |
+
+- **Trailing slash.** The four paths without their trailing slash answer GET and HEAD with a 301
+  to the slashed path, keeping the query string: the API's own paths have no trailing slash, and
+  a guessed `/api/docs` should not end in a 404.
+- **Methods.** All four, and their slashless forms, answer any method other than GET and HEAD,
+  OPTIONS included, with the JSON envelope `method_not_allowed` (405), `Allow: GET, HEAD` and a
+  message that names the method and path and ends "send GET".
+- **Errors on the pages.** The pages are HTML. A client that does not accept `text/html`, or names
+  a `?format=` other than `html`, gets the JSON envelope `not_acceptable` (406), whose message
+  names the page and the fix (send `Accept: text/html`, or remove `?format=`) or points at
+  `/api/schema/`. Any other error on a page is the JSON envelope too, keeping its `Allow` or
+  `Retry-After` header. The pages, their errors included, send `Vary: Accept` and
+  `Cross-Origin-Opener-Policy: same-origin`.
+- **Self-hosted.** The pages load every asset from this deployment and carry a fixed
+  `Content-Security-Policy` that blocks third-party hosts (it refuses Redoc's `cdn.redoc.ly` logo,
+  which the bundle then drops). Static files are served under `/api/static/`, so any proxy that
+  routes `/api/` serves the pages. If a page's scripts do not load, the page says so and links
+  `/api/schema/`.
+- **Try it out.** Swagger's "Try it out" is off unless `OCTOREVIEW_API_DOCS_TRY_IT_OUT` is true
+  (section 22). While it is off, the page hides its Authorize and lock controls and says it is a
+  read-only reference. Swagger never stores a pasted key (`persistAuthorization: false`) and never
+  loads a spec named in its query string (`queryConfigEnabled: false`).
+- **Cookie.** The Swagger page sets a `csrftoken` cookie (its template renders the token); the API
+  is CSRF-exempt and does not read it.
+- **Accepted risk.** The pages' JavaScript runs on the same origin as the API and, when it is on,
+  the admin console. The bundles change only through `uv.lock` bumps, which Dependabot proposes 7
+  days after a release and auto-merges on green CI (security updates skip the wait); the CSP
+  allows no third-party script. A compromised upstream release that passed CI would run with a
+  signed-in console session on that origin.
 
 ## 6. Media policy
 
@@ -912,6 +954,13 @@ namespace_type, namespace_id, resource_type, resource_id, request_id, data}`. Pa
 `retryable` is true for 409 `complete_in_progress`, 409 `upload_changed` and every 503.
 Errors on the local token paths carry CORS headers.
 
+**Unknown paths.** With DEBUG off, a path that matches no route answers `not_found` with a route
+message that names the path and reminds that ids are lowercase UUIDs. The echoed path is cut to
+200 characters, with signed media tokens and service keys redacted: a path segment shaped like a
+signed media token (`kid.payload.signature`) is redacted wherever it appears, here and in every
+log line. A path under `STATIC_URL` (`/api/static/`) gets a static-file message instead. A missing
+resource keeps the resource message.
+
 **Diagnostics.**
 - Every `ImproperlyConfigured` message names the variable and ends with the fix command (for
   example the secret generator, `uv sync --extra s3`, or the valid backend list).
@@ -954,7 +1003,7 @@ Errors on the local token paths carry CORS headers.
   with `octoreview.media.storage` for the adapters.
 - **Layers.** An import-linter `layers` contract enforces, bottom to top: `core`, `audit` and
   `events`; then `service_auth` → `entities` → `reviews` → `media` → `lifecycle`; then `api`; and
-  `openapi` (the contract checks) on top.
+  `openapi` (the contract checks, the schema route and the docs pages, 5.4) on top.
   `api` owns views, serializers and urls, and may import every domain module. `lifecycle` owns the
   transition tables, removal cascades and erasure.
 - **Encapsulation.** A second contract forbids importing `media.storage` internals outside
@@ -976,7 +1025,8 @@ Errors on the local token paths carry CORS headers.
   actor. Publish and approve go through a confirmation page that shows the content and carries
   `expected_version` / `expected_media_version`, so the version guard of 4.4 holds. The site
   admits active superusers only, and `check --deploy` warns (`octoreview.W001`) when it is on with
-  DEBUG off. [`operations.md`](operations.md) covers enabling it.
+  DEBUG off. Its home page links to the docs pages (5.4) while they are on.
+  [`operations.md`](operations.md) covers enabling it.
 
 ## 14. Management commands
 
@@ -1037,6 +1087,8 @@ migrates, then writes the same file in place through `seed --dev-env .octoreview
 | `OCTOREVIEW_OUTBOX_TRANSPORT` | `logging` | `logging` \| `webhook` |
 | `OCTOREVIEW_WEBHOOK_URL`, `OCTOREVIEW_WEBHOOK_SECRET` | required for `webhook` | |
 | `OCTOREVIEW_ADMIN_ENABLED` | false in the image, true in compose | |
+| `OCTOREVIEW_API_DOCS_ENABLED` | `true` | when `false`, the schema and docs routes (5.4) do not exist (the JSON 404, with DEBUG off); `manage.py check` fails with `octoreview.E001` while it is on and `docs/openapi.yaml` is missing (the image runs that check before every command, so the migrate Job and the CronJobs stop too) |
+| `OCTOREVIEW_API_DOCS_TRY_IT_OUT` | `false`; `true` for `make run` and in compose | when `true`, Swagger can send requests; `check --deploy` warns (`octoreview.W002`) when it and the docs are on with DEBUG off |
 | `OCTOREVIEW_DEMO_SEED` | 1 in compose | |
 | `GUNICORN_WORKER_CLASS`, `GUNICORN_THREADS` | `gthread`, 8 | the other `GUNICORN_*` and `WEB_CONCURRENCY` knobs are in [`deployment.md`](deployment.md) |
 
@@ -1169,8 +1221,11 @@ d17b) is report-only: it prints p50/p95 per endpoint against these budgets and n
   executes it in full and opens an issue on failure.
 - **`docker`.** Builds the image with Buildx (GitHub Actions cache, SHA-pinned actions, no
   registry credential) and runs `make docker-smoke`: non-root, the s3 extra present, no dev tools,
-  `manage.py check`, fail-closed startup, live and ready health after `migrate`, a HEAD response
-  with no body (a raw HEAD inside the container), `gthread` workers and an all-JSON log stream.
+  `manage.py check`, fail-closed startup, live and ready health after `migrate`, the schema and
+  docs pages (`docs`: self-hosted references, the CSP, no `Access-Control-Allow-Origin` on
+  assets, read-only Swagger), a HEAD response with no body and the schema's `Content-Length` (a
+  raw HEAD inside the container), `gthread` workers, an all-JSON log stream, and, with the admin
+  on, its login page and stylesheet and the docs routes' JSON 404 when they are off (`docs_off`).
   [`deployment.md`](deployment.md) documents the image.
 - **`compose-quickstart`.** Runs `make compose-quickstart` on a clean runner: `docker compose up`
   and the curl quickstart (`scripts/quickstart.sh`: review, photo upload, rating, photo URL) within
@@ -1294,3 +1349,4 @@ These are values the plan left open; this file settles them.
 | `ApplicationSettings.moderation_mode` null | means `auto_publish` |
 | Initial `version` and `media_version` | 1 |
 | Embedded media cap | `OCTOREVIEW_LIST_MEDIA_LIMIT` applies to review details as well as list items (the plan named lists); `GET /reviews/{id}/media` pages through the full set |
+| API docs pages | the reference is on by default (`OCTOREVIEW_API_DOCS_ENABLED=true`) because the contract is public; Try it out is off unless `OCTOREVIEW_API_DOCS_TRY_IT_OUT=true`, because a production page should not invite pasting a service key into a browser (section 18); neither renderer can be turned off alone, and the CSP, `STATIC_URL` (`/api/static/`) and Swagger UI settings are fixed, not configuration |

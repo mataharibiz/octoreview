@@ -55,6 +55,8 @@ own data: names, prices and descriptions stay in your system.
 - **Operator console.** An optional admin console for lookups and moderation
   ([`docs/operations.md`](docs/operations.md#admin-console)).
 - **HTTP caching.** `ETag` and `304 Not Modified` on reads ([spec 5.3](docs/spec.md#53-caching)).
+- **API reference.** Redoc and Swagger UI pages served by the server itself, with every asset
+  self-hosted ([spec 5.4](docs/spec.md#54-schema-and-docs-routes)).
 
 ## Quickstart
 
@@ -113,9 +115,16 @@ curl -sS "$OCTOREVIEW_BASE_URL/api/v1/reviews?application_id=$OCTOREVIEW_APPLICA
 | --- | --- | --- |
 | API | http://127.0.0.1:8000/api/v1/ | `OCTOREVIEW_PORT` changes the port |
 | Health | http://127.0.0.1:8000/api/v1/health/live, `/health/ready` | no key needed |
+| Redoc | http://127.0.0.1:8000/api/docs/redoc/ | Read and search the API reference |
+| Swagger UI | http://127.0.0.1:8000/api/docs/swagger/ | Explore and call endpoints; Try it out on `make run` and `make up` only |
 | Admin console | http://127.0.0.1:8000/admin/ | needs a login, below |
 | PostgreSQL | inside the compose network only | not published |
 | RustFS (S3 emulator) | http://127.0.0.1:9000 | only with `make up-s3`; `OCTOREVIEW_S3_PORT` changes the port |
+
+The host and port come from `OCTOREVIEW_BASE_URL` in `.octoreview-dev.env` (`OCTOREVIEW_PORT`,
+or `make run PORT=...`, changes them), and `make up` and `make run` print the docs URL. Keep the
+trailing slash on the docs paths. The `1.0.0` image predates the docs pages: use `make up` or a
+later release.
 
 The ports listen on 127.0.0.1 only, because the stack runs with DEBUG on and the emulator uses
 fixed credentials. `OCTOREVIEW_BIND=0.0.0.0 make up` publishes the ports on your LAN, but the API
@@ -134,6 +143,26 @@ read -rs DJANGO_SUPERUSER_PASSWORD; export DJANGO_SUPERUSER_PASSWORD
 docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD octoreview python manage.py createsuperuser --noinput --username admin --email admin@example.com
 unset DJANGO_SUPERUSER_PASSWORD
 ```
+
+### Try it out
+
+Swagger's "Try it out" is on for `make run` and `make up` only; anywhere else the page is a
+read-only reference. Use the dev key, never a production write key.
+
+1. Print the key: `. ./.octoreview-dev.env && echo "$OCTOREVIEW_API_KEY"`.
+2. Click **Authorize** and paste the key alone (Swagger adds `Bearer`). Reloading the page
+   forgets it.
+3. On each operation, fill `X-Tenant-ID` with `demo` and `application_id` with `storefront` (the
+   demo seed's values).
+4. After `make quickstart`, `GET /reviews` with `entity_type=product` and
+   `external_id=sku-quickstart` returns 200 with the review titled "Fits perfectly".
+
+A 200 with `"data": []` means no review matches the filters; an error shows the envelope's
+`error.code` and `error.request_id`. `invalid_api_key` means the key belongs to the other stack
+(each has its own database): with Docker run `make dev-env`, without Docker restart `make run`,
+then Authorize again. `permission_denied` names the missing grant in `error.details.reason`. The
+health probes and the two local media routes take no key; the media routes are reached through
+the signed `upload.url` or media `url` a response returns, never built by hand.
 
 ### Media on S3, ports and stopping
 
@@ -158,8 +187,8 @@ make install     # the project with its dev and s3 extras
 make run         # http://127.0.0.1:8000 on SQLite, media in ./var/media
 ```
 
-`make run` prints `make run: database sqlite (db.sqlite3), http://127.0.0.1:8000, storage local`,
-migrates, writes `.octoreview-dev.env` with a demo key and serves on 127.0.0.1 only. Then, in a
+`make run` prints `make run: database sqlite (db.sqlite3), http://127.0.0.1:8000, storage local,
+docs http://127.0.0.1:8000/api/docs/`, migrates, writes `.octoreview-dev.env` with a demo key and serves on 127.0.0.1 only. Then, in a
 second shell:
 
 ```sh
@@ -427,7 +456,7 @@ make storage-check   # round-trips a probe object through the backend your envir
 - [Spec of record](docs/spec.md): what the service does, one value per item; wins over every other doc
 - [Agent rules](AGENTS.md): product rules, gates and the development pipeline
 - [Architecture](docs/architecture.md): layer map, module ownership and octonomy copy provenance
-- [OpenAPI contract](docs/openapi.yaml): every `/api/v1` operation, request and response schema
+- [OpenAPI contract](docs/openapi.yaml): every `/api/v1` operation, request and response schema; a running server renders it at `/api/docs/`
 - [Error codes](docs/errors.md): one section per error code with status, details, fix and recovery
 - [Events](docs/events.md): the outbox envelope, webhook signature and every event payload
 - [SDK surface](docs/sdk-surface.yaml): each operation's Go, PHP and JS method ([table](docs/sdk-surface.md))

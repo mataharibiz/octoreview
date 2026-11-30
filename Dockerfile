@@ -54,12 +54,15 @@ COPY --from=builder /opt/venv /opt/venv
 # Source stays root-owned and read-only to the app user (.dockerignore keeps local state out).
 COPY . .
 
-# The admin console's bundled static files, served by WhiteNoise (docs/operations.md "Admin
-# console"). Settings need a location id and the local backend's paths to load at all; these
-# values exist only for this build step, and DEBUG lets the development secret defaults apply.
+# The admin console's and the API docs' bundled static files, served by WhiteNoise under
+# /api/static/ (docs/operations.md "Admin console", docs/spec.md section 5.4). Settings need a
+# location id and the local backend's paths to load at all; these values exist only for this
+# build step, and DEBUG lets the development secret defaults apply. The sidecar's OAuth2 redirect
+# page and script serve no flow here (the contract has no OAuth2 scheme), and a same-origin HTML
+# page that talks to window.opener is surface the image does not need.
 RUN DJANGO_DEBUG=true OCTOREVIEW_STORAGE_LOCATION_ID=build \
     OCTOREVIEW_PUBLIC_BASE_URL=http://build.invalid OCTOREVIEW_MEDIA_ROOT=/tmp/build-media \
-    python manage.py collectstatic --noinput >/dev/null
+    python manage.py collectstatic --noinput --ignore 'oauth2-redirect.*' >/dev/null
 
 USER app
 

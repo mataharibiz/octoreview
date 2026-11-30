@@ -1,0 +1,10 @@
+{% comment %} The docs chrome rules both pages share, inside each page's <style> (docs/spec.md section 5.4).
+   Colors are Swagger UI's own text and panel colors (about 9.8:1 contrast). The hint stays
+   hidden, not just transparent, for 10 seconds, so a screen reader does not announce it during
+   a slow download (0.54 MB gzipped takes about 4.3 seconds at 1 Mbit/s). A bundle that runs
+   fills its mount node, and the fallback disappears. {% endcomment %}
+      .octoreview-note { margin: 0; padding: 12px 20px; font: 14px/1.5 sans-serif; color: #3b4151; background: #f7f7f7; border-bottom: 1px solid #e8e8e8; }
+      .octoreview-fallback { max-width: 65ch; padding: 24px 20px; font: 16px/1.5 sans-serif; color: #3b4151; }
+      .octoreview-later { visibility: hidden; animation: octoreview-reveal 0s 10s forwards; }
+      @keyframes octoreview-reveal { to { visibility: visible; } }
+      body:has(#swagger-ui:not(:empty), #redoc-container:not(:empty)) .octoreview-fallback { display: none; }

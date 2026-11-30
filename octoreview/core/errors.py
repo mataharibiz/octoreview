@@ -12,8 +12,11 @@ from typing import Any
 
 from django.conf import settings
 from django.http import Http404, JsonResponse
+from django.urls import Resolver404
 from rest_framework import exceptions, status
 from rest_framework.response import Response
+
+from octoreview.core.logging import scrub
 
 logger = logging.getLogger("octoreview.errors")
 
@@ -314,6 +317,26 @@ def json_error(request, code: str, message: str, http_status: int, details=None)
 
 
 def handler404(request, exception=None):
+    """The JSON 404 (DEBUG off). A path that matches no route gets a message naming the path.
+
+    The resource message would send a mistyped path, or a docs route that is turned off, looking
+    at tenant scope (docs/spec.md section 11). The echoed path is scrubbed, so a signed media
+    token or a service key pasted into a path is never sent back, and cut to 200 characters.
+    """
+
+    if isinstance(exception, Resolver404):
+        path = scrub(request.path)[:200]
+        if request.path.startswith(settings.STATIC_URL):
+            message = (
+                f"No static file at {path}; the image's static files were not collected "
+                "(docs/deployment.md)."
+            )
+        else:
+            message = (
+                f"No route matches {path}; check the path (ids are lowercase UUIDs) against "
+                "docs/openapi.yaml (API) or docs/spec.md section 5.4 (docs pages)."
+            )
+        return json_error(request, "not_found", message, 404)
     return json_error(request, "not_found", NotFoundError.message, 404)
 
 

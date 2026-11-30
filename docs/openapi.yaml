@@ -4,15 +4,24 @@ info:
   version: 1.0.0
   summary: Reviews, ratings and review media for any external entity.
   description: |
-    The contract the Go, PHP and JavaScript SDKs vendor. `docs/spec.md` is the spec of record;
-    `make openapi-check` keeps this document, `docs/errors.md`, `docs/events.md` and
-    `docs/sdk-surface.yaml` in step with the server.
+    Call this API from server code. Every authenticated request sends
+    `Authorization: Bearer <service key>` and `X-Tenant-ID`; the health probes and the two local
+    media routes take no key. Start with `POST /reviews`, naming the entity by `entity_type` and
+    `external_id` (not `entity_id`), which creates it on first use. To attach images and videos,
+    reserve a slot with `POST /reviews/{review_id}/media`, PUT the bytes to the returned
+    `upload.url` with a separate HTTP client that sends only `upload.headers` and an explicit
+    `Content-Length` (never `Authorization` or `X-Tenant-ID`: on S3 the URL belongs to the
+    bucket), then call `complete` with the API client.
 
-    Every authenticated request sends `Authorization: Bearer <service key>` and `X-Tenant-ID`.
     Every response, errors included, carries `X-Request-ID`. Errors use the envelope in
-    `components/schemas/Error`; `doc_url` links to the code's anchor in `docs/errors.md`.
+    `components/schemas/Error`; `doc_url` links to the code's anchor in `docs/errors.md`. The
+    readiness probe's 503 returns its `data` object instead of the envelope.
 
     New response fields may be added in a minor release: clients ignore fields they do not know.
+
+    For maintainers: this is the contract the Go, PHP and JavaScript SDKs vendor. `docs/spec.md`
+    is the spec of record; `make openapi-check` keeps this document, `docs/errors.md`,
+    `docs/events.md` and `docs/sdk-surface.yaml` in step with the server.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -21,15 +30,28 @@ servers:
 security:
   - serviceKey: []
 tags:
-  - name: health
-  - name: entities
-  - name: ratings
-  - name: settings
   - name: reviews
-  - name: revisions
+    description: >-
+      Create, list, edit and moderate reviews; one active review per author and entity, or per
+      order or booking with `source_ref`.
   - name: media
+    description: "Attach images and videos to a review: reserve, upload, complete, moderate."
+  - name: ratings
+    description: Rating summaries (count, average, 1-5 histogram) of published reviews.
+  - name: entities
+    description: >-
+      The reviewed things, keyed by `entity_type` and `external_id`, with their media policy
+      overrides.
+  - name: settings
+    description: Per-application defaults (null inherits the server default) and storage usage.
+  - name: revisions
+    description: Edits to a published review that wait for moderation.
   - name: privacy
+    description: Redact an author's reviews on request.
   - name: audit
+    description: Audit log rows, newest first.
+  - name: health
+    description: "Liveness and readiness probes; no key."
 
 paths:
   /health/live:

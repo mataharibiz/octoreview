@@ -1,0 +1,25 @@
+{% extends "drf_spectacular/swagger_ui.html" %}
+{% comment %} Swagger UI with the docs chrome: a banner that says whether Try it out is on, and a fallback
+   for a page whose scripts do not run (docs/spec.md section 5.4).
+
+   It adds to the head and body blocks only, so the script wiring (swagger_ui.js) stays
+   upstream's. With Try it out off, the view sets supportedSubmitMethods to [] and this hides the
+   Authorize button and the per-operation lock icons, which Swagger UI shows whenever the
+   contract declares security. tests/openapi/test_upstream_assets.py fails if a bundle bump
+   renames those classes or the #swagger-ui mount node. {% endcomment %}
+{% block head %}
+    {{ block.super }}
+    <style>
+{% include "openapi/_docs_style.html" %}
+{% if not try_it_out %}      .swagger-ui .auth-wrapper, .swagger-ui .authorization__btn { display: none; }
+{% endif %}    </style>
+{% endblock head %}
+{% block body %}
+    {% if try_it_out %}
+    <p class="octoreview-note">Try it out sends live requests to this server. Use a development key, never a production key. Reloading the page forgets the key.</p>
+    {% else %}
+    <p class="octoreview-note">Read-only reference. Most calls need a service key, which stays on your backend: call the API from server code with an SDK or curl.</p>
+    {% endif %}
+    {% include "openapi/_fallback.html" %}
+    {{ block.super }}
+{% endblock body %}

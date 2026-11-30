@@ -29,7 +29,10 @@ release workflow; until the first release it records the invariants every releas
 ## Steps
 
 1. Open an issue for the release and a `release/<version>` branch from `main`.
-2. Bump the version and update `CHANGELOG.md`; open the PR with `Closes #<issue-number>`.
+2. Bump the version and update `CHANGELOG.md`; open the PR with `Closes #<issue-number>`. If
+   `drf-spectacular` or `drf-spectacular-sidecar` changed in `uv.lock`, or anything under
+   `octoreview/openapi/` (views, templates, the CSP constant) changed, since the last release
+   tag, run the [docs browser check](#docs-browser-check) before merging the release PR.
 3. Merge when CI is green, then tag the merge commit `v<version>` (`v1.0.0-rc.1`, `v1.0.0`)
    and push the tag.
 4. The tag starts `.github/workflows/publish-image.yml` (job `release`). Before building, it
@@ -45,6 +48,35 @@ release workflow; until the first release it records the invariants every releas
    both succeed. Between the release merge and a green publish, the README on `main` names a
    version that cannot be pulled yet; when the publish refuses the tag, the release owner opens
    the re-cut release PR the same day.
+
+## Docs browser check
+
+The curl smoke (`make docker-smoke`) never runs the docs pages' JavaScript, and Dependabot
+auto-merges `drf-spectacular` and sidecar bumps on green CI after a 7-day cooldown. This check
+covers the rest. With `make run` and a browser:
+
+- Swagger (`/api/docs/swagger/`) lists every operation. After `make quickstart`, Authorize with
+  the dev key and "Try it out" on `GET /reviews` (`X-Tenant-ID: demo`,
+  `application_id=storefront`, `entity_type=product`, `external_id=sku-quickstart`) lists the
+  review titled "Fits perfectly".
+- With `make run OCTOREVIEW_API_DOCS_TRY_IT_OUT=false` (a make command-line variable: `make run`
+  ignores the shell's), Swagger shows the read-only banner and neither the Authorize button nor
+  any lock icon.
+- Redoc's (`/api/docs/redoc/`) sidebar and search work at full width and at 320 CSS pixels wide:
+  open the menu, search, select an operation, read its response. The sidebar shows no broken
+  image where the blocked logo would be.
+- Keyboard only: Tab reaches Swagger's operations, and Enter expands one.
+- With `/api/static/` blocked in the browser's request blocking, both pages show the fallback
+  text and its `/api/schema/` link.
+- Both pages open on the integrator paragraph of `info.description`; the maintainer paragraph
+  comes last.
+- No same-origin request fails.
+- The only console error is the CSP refusing `https://cdn.redoc.ly/redoc/logo-mini.svg`.
+- If `drf-spectacular` changed, diff `octoreview/openapi/templates/openapi/redoc.html` and
+  `swagger_ui.html` against the new upstream templates and port template fixes. If the sidecar
+  changed, check that the bundles still use the `.auth-wrapper` and `.authorization__btn`
+  classes and fill the `#swagger-ui` and `#redoc-container` nodes
+  (`tests/openapi/test_upstream_assets.py` checks the names, not the behavior).
 
 ## Operator smoke runs
 

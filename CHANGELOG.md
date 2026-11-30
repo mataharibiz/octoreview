@@ -13,6 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `local` backend. It migrates, writes `.octoreview-dev.env` through `seed --dev-env` and serves.
   `PORT` and `DATABASE_URL` change only on the make command line (`make run PORT=8001`), never
   from the shell, and its banner names the database without credentials.
+- The API reference on the server (#71): `/api/docs/redoc/` (Redoc) and `/api/docs/swagger/`
+  (Swagger UI) render `docs/openapi.yaml`, which `/api/schema/` serves byte for byte, and
+  `/api/docs/` leads to Redoc. Every asset is self-hosted under a CSP that blocks third-party
+  hosts. On by default (`OCTOREVIEW_API_DOCS_ENABLED`); Swagger's "Try it out" is off unless
+  `OCTOREVIEW_API_DOCS_TRY_IT_OUT=true`, which `make run` and `make up` set. `manage.py check`
+  fails with `octoreview.E001` when the docs are on and `docs/openapi.yaml` is missing, and
+  `check --deploy` warns with `octoreview.W002` when Try it out is on with DEBUG off. The
+  console's home page links both pages, and `make run` and `make up` print the docs URL.
 
 ### Changed
 
@@ -38,6 +46,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tenant headers, API examples, the SDKs and a documentation index. `llms.txt` and
   `docs/deployment.md` drop the stale status, the Azure and GCS backends and "published images
   arrive later".
+- A path that matches no route answers `not_found` with a message naming the path, with signed
+  tokens and keys redacted, instead of the resource message (#71). Logs also redact a
+  token-shaped `kid.payload.signature` string outside the two media token paths.
+- `docs/openapi.yaml` opens with an integrator paragraph, orders its tags reviews first and
+  health last, and describes each tag (#71). No operation changes, so the SDKs pick it up at
+  their next `make vendor-contract`.
+- Static files move from `/static/` to `/api/static/` (#71), so a proxy or ingress that routes
+  `/api/` serves the docs pages and the console's assets, and static files no longer send
+  `Access-Control-Allow-Origin: *`. Upgrading: a proxy rule written for `/static/` can go, and
+  `OCTOREVIEW_API_DOCS_ENABLED=false` turns the docs pages off.
 
 ### Fixed
 

@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 import contextlib
-import importlib
 
 import pytest
 from django.test import override_settings
-from django.urls import clear_url_caches
 
-
-def _reload_urlconf() -> None:
-    clear_url_caches()
-    importlib.reload(importlib.import_module("config.urls"))
+from tests.conftest import reload_urlconf
 
 
 @contextlib.contextmanager
@@ -21,10 +16,10 @@ def admin_enabled(enabled: bool):
 
     try:
         with override_settings(ADMIN_ENABLED=enabled):
-            _reload_urlconf()
+            reload_urlconf()
             yield
     finally:
-        _reload_urlconf()
+        reload_urlconf()
 
 
 @pytest.fixture

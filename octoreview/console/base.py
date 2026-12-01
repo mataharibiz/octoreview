@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
-from django.contrib.admin.views.main import ORDER_VAR, PAGE_VAR, SEARCH_VAR
+from django.contrib.admin.views.main import IGNORED_PARAMS, PAGE_VAR, SEARCH_VAR
 from django.core.paginator import EmptyPage, Paginator
 from django.http import HttpRequest
 from django.utils.html import format_html
@@ -221,10 +221,16 @@ class QueueModelAdmin(ModerationModelAdmin):
 
 
 def narrows_queue(queue: dict[str, str], params) -> bool:
-    """A search, or a filter beyond the queue's own, hides some waiting items."""
+    """A search, or a filter beyond the queue's own, hides some waiting items.
+
+    Django's display controls (sort, page, show all, facets, popup) hide nothing, and a search of
+    only spaces has no terms, so it matches every row.
+    """
 
     for key, value in params.items():
-        if key in queue or key in (ORDER_VAR, PAGE_VAR) or (key == SEARCH_VAR and not value):
-            continue
-        return True
+        if key == SEARCH_VAR:
+            if value.strip():
+                return True
+        elif key not in queue and key not in IGNORED_PARAMS and key != PAGE_VAR:
+            return True
     return False

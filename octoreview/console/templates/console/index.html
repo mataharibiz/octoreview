@@ -1,9 +1,48 @@
 {% extends "admin/index.html" %}
-{% comment %} The console home with links to the API docs pages while their routes exist
-   (config/adminsite.py). Same-tab links with the heading and link classes of unfold's
-   app_list_default.html: unfold ships a precompiled stylesheet, so a new utility class would
-   not exist in it. {% endcomment %}
+{% comment %}
+The console home (docs/spec.md section 13). At every width it lists the sidebar's groups from
+the `sidebar_navigation` context Unfold builds from settings.UNFOLD["SIDEBAR"], so the sidebar
+and this page read one source; each link adds its item's `description`. Below 1280px the sidebar
+starts closed, so this list is the first menu. Unfold's per-app list and its Recent actions
+panel (which could only list User and Group edits) are not rendered. The API reference section
+follows while the docs routes exist (config/adminsite.py).
+
+Every class must exist in unfold's precompiled stylesheet (unfold/static/unfold/css/styles.css);
+most come from its app_list_default.html and app_list.html. A utility class it does not ship has
+no effect.
+{% endcomment %}
 {% block content %}
+    <nav aria-label="Console pages">
+        {% for group in sidebar_navigation %}
+        {% if group.items %}
+        <section aria-labelledby="console-group-{{ forloop.counter }}" class="bg-base-50 mb-6 rounded-default p-3 dark:bg-base-800">
+            <h2 id="console-group-{{ forloop.counter }}" class="font-semibold mb-3 text-base-900 text-left dark:text-base-100">{{ group.title }}</h2>
+            <ul class="border border-base-400/10 rounded-default overflow-hidden shadow-xs w-full dark:border-base-800">
+                {% for item in group.items %}
+                {% if item.has_permission %}
+                <li class="bg-white border-b border-base-100 last:border-b-0 dark:bg-base-900 dark:border-base-800">
+                    <a href="{% if item.link_callback %}{{ item.link_callback }}{% else %}{{ item.link }}{% endif %}" class="flex items-center gap-3 p-3 hover:text-primary-600 dark:hover:text-primary-500">
+                        <span class="material-symbols-outlined md-18 shrink-0 w-[18px]" aria-hidden="true">{{ item.icon }}</span>
+                        <span class="flex flex-col min-w-0">
+                            <span class="font-medium">{{ item.title }}</span>
+                            <span class="leading-relaxed text-sm text-subtle">{{ item.description }}</span>
+                        </span>
+                    </a>
+                </li>
+                {% endif %}
+                {% endfor %}
+            </ul>
+        </section>
+        {% endif %}
+        {% endfor %}
+        {% comment %}Each key and its phrase is one flex item, so a narrow screen wraps between them.{% endcomment %}
+        <p class="flex flex-row flex-wrap gap-2 items-center leading-relaxed mb-6 text-sm text-subtle">
+            <span>Outside a form field:</span>
+            <span class="flex flex-row flex-wrap gap-2 items-center">{% include "unfold/helpers/shortcut.html" with shortcut="Ctrl+K" %}<span class="flex flex-row items-center">({% include "unfold/helpers/shortcut.html" with shortcut="Cmd+K" %}<span class="ml-1">on macOS)</span></span> finds a page ·</span>
+            <span class="flex flex-row flex-wrap gap-2 items-center">{% include "unfold/helpers/shortcut.html" with shortcut="[" %} shows or hides the sidebar ·</span>
+            <span class="flex flex-row flex-wrap gap-2 items-center">{% include "unfold/helpers/shortcut.html" with shortcut="Shift+?" %} lists every shortcut</span>
+        </p>
+    </nav>
     {% if api_docs_enabled %}
     <section aria-labelledby="api-reference" class="bg-base-50 mb-6 rounded-default p-3 dark:bg-base-800">
         <h2 id="api-reference" class="font-semibold mb-3 text-base-900 text-left dark:text-base-100">API reference</h2>
@@ -13,5 +52,4 @@
         </ul>
     </section>
     {% endif %}
-    {{ block.super }}
 {% endblock %}

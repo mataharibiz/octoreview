@@ -28,6 +28,9 @@ class OctoreviewAdminSite(UnfoldAdminSite):
     # Links the API docs pages on the home page (docs/spec.md section 13), not in unfold's site
     # dropdown, whose toggle keyboard users cannot open and which unlinks the brand from home.
     index_template = "console/index.html"
+    # The home page's header and browser tab read "Operator console", not Django's "Site
+    # administration"; at 375px, where the sidebar starts closed, it is the page's only name.
+    index_title = "Operator console"
 
     def has_permission(self, request: HttpRequest) -> bool:
         user = getattr(request, "user", None)

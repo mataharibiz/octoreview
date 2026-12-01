@@ -21,6 +21,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fails with `octoreview.E001` when the docs are on and `docs/openapi.yaml` is missing, and
   `check --deploy` warns with `octoreview.W002` when Try it out is on with DEBUG off. The
   console's home page links both pages, and `make run` and `make up` print the docs URL.
+- Navigation and moderation queues in the operator console (#76). The sidebar groups its pages
+  under Moderation, Entities, Diagnostics and Access, with a search box, and the home page lists
+  the same pages with a line each and the keyboard shortcuts; Ctrl+K (Cmd+K on macOS) also finds
+  the two queues and the home page. Reviews and Review media gain an "Awaiting moderation" tab,
+  oldest first, that says why items wait and what an empty queue means. The publish and approve
+  confirmations name each row's tenant and application and say when a file's link could not be
+  signed (logged once per page as `console_preview_unsigned`); a confirmation takes at most 100
+  items, and every action warns about selected items that left the list instead of acting on
+  them, and still runs from a page the shrinking list no longer reaches. Review revisions says how to decide a revision through the API and shows the review and
+  revision ids, tenant, application, namespace type and namespace id; Application settings shows
+  and sorts by the moderation mode in effect.
+  `docs/operations.md` gains recipes to fill a local moderation queue and to decide a revision.
+  Upgrading: the console calls the models "Review media", "Entities", "Application settings" and
+  "Service clients" (two migrations change only these names, no schema); the home page's Recent
+  actions panel is gone (account and group edits show on each object's History page); the new
+  Review media and Review revisions columns are appended, so a bookmarked sort keeps its column.
 
 ### Changed
 

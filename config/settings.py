@@ -12,6 +12,8 @@ from pathlib import Path
 
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
+from django.urls import reverse_lazy
+from django.utils.text import format_lazy
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -129,11 +131,169 @@ TEMPLATES = [
 # true; the site admits active superusers only (config/adminsite.py). Off in the image, on in
 # compose (docs/spec.md section 15).
 ADMIN_ENABLED = env_bool("OCTOREVIEW_ADMIN_ENABLED", False)
+
+
+def _console_link(title: str, icon: str, route: str, description: str) -> dict:
+    # reverse_lazy: the admin routes exist only while the console is mounted, which is exactly
+    # when the sidebar renders. `description` is read by the home page only (console/index.html).
+    return {
+        "title": title,
+        "icon": icon,
+        "link": reverse_lazy(f"admin:{route}_changelist"),
+        "description": description,
+    }
+
+
 UNFOLD = {
     "SITE_TITLE": "Octoreview",
     "SITE_HEADER": "Octoreview",
     "SITE_SUBHEADER": "Operator console",
     "SITE_URL": "https://github.com/octoverse-id/octoreview",
+    "SITE_SYMBOL": "reviews",
+    # The curated sidebar (octonomy's shape, docs/architecture.md). Every registered model must be
+    # listed here: tests/console/test_navigation.py fails on a model without a link. No group is
+    # `collapsible`: Unfold 0.102's collapsible header cannot take keyboard focus, so a closed
+    # group's links would be out of the keyboard's reach. No per-item `permission`: the site
+    # admits superusers only (config/adminsite.py).
+    "SIDEBAR": {
+        "show_search": True,
+        "show_all_applications": False,
+        "navigation": [
+            {
+                "title": "Moderation",
+                "items": [
+                    _console_link(
+                        "Reviews",
+                        "rate_review",
+                        "reviews_review",
+                        "Ratings and text; publish, reject, hide or remove after checking the "
+                        "content",
+                    ),
+                    _console_link(
+                        "Review media",
+                        "perm_media",
+                        "media_reviewmedia",
+                        "Images and videos on reviews; approve or reject after viewing the file",
+                    ),
+                    _console_link(
+                        "Review revisions",
+                        "edit_note",
+                        "reviews_reviewrevision",
+                        "Pending edits to published reviews, decided through the API",
+                    ),
+                ],
+            },
+            {
+                "title": "Entities",
+                "items": [
+                    _console_link(
+                        "Entities",
+                        "category",
+                        "entities_entity",
+                        "Reviewed items by type and external id, with per-entity media limits",
+                    ),
+                    _console_link(
+                        "Application settings",
+                        "tune",
+                        "entities_applicationsettings",
+                        "Moderation mode, media limits and storage quota per application",
+                    ),
+                ],
+            },
+            {
+                "title": "Diagnostics",
+                "separator": True,
+                "items": [
+                    _console_link(
+                        "Audit logs",
+                        "receipt_long",
+                        "audit_auditlog",
+                        "Changes made through the API and console moderation, with their actor",
+                    ),
+                    _console_link(
+                        "Outbox events",
+                        "outbox",
+                        "events_outboxevent",
+                        "Events and their delivery status, attempts and last error",
+                    ),
+                ],
+            },
+            {
+                "title": "Access",
+                "separator": True,
+                "items": [
+                    _console_link(
+                        "Service clients",
+                        "key",
+                        "service_auth_serviceclient",
+                        "API callers: name, key prefix, expiry and last use",
+                    ),
+                    _console_link(
+                        "Service client grants",
+                        "verified_user",
+                        "service_auth_serviceclientgrant",
+                        "The tenants, applications and scopes each service client may use",
+                    ),
+                    _console_link(
+                        "Users",
+                        "account_circle",
+                        "auth_user",
+                        "Console accounts; only active superusers can sign in",
+                    ),
+                    _console_link(
+                        "Groups",
+                        "group",
+                        "auth_group",
+                        "Not used for access: the console admits superusers only",
+                    ),
+                ],
+            },
+        ],
+    },
+    # Ctrl+K also finds the two moderation queues and the home page.
+    "COMMAND": {"search_callback": "octoreview.console.navigation.search_pages"},
+    # "Awaiting moderation" tabs, no counts (TODOS.md ADM-1). The queues are defined once in
+    # octoreview/console/navigation.py (REVIEW_QUEUE, MEDIA_QUEUE); the filtered links stay
+    # literal here, since importing console code into settings would load app modules before the
+    # app registry, and a test compares each with its constant. Every tab names its `active`
+    # test (navigation.py says why).
+    "TABS": [
+        {
+            "models": ["reviews.review"],
+            "items": [
+                {
+                    "title": "All reviews",
+                    "link": reverse_lazy("admin:reviews_review_changelist"),
+                    "active": "octoreview.console.navigation.all_reviews_active",
+                },
+                {
+                    "title": "Awaiting moderation",
+                    "link": format_lazy(
+                        "{}?status__exact=pending", reverse_lazy("admin:reviews_review_changelist")
+                    ),
+                    "active": "octoreview.console.navigation.review_queue_active",
+                },
+            ],
+        },
+        {
+            "models": ["media.reviewmedia"],
+            "items": [
+                {
+                    "title": "All media",
+                    "link": reverse_lazy("admin:media_reviewmedia_changelist"),
+                    "active": "octoreview.console.navigation.all_media_active",
+                },
+                {
+                    "title": "Awaiting moderation",
+                    "link": format_lazy(
+                        "{}?status__exact=ready&moderation_status__exact=pending",
+                        reverse_lazy("admin:media_reviewmedia_changelist"),
+                    ),
+                    "active": "octoreview.console.navigation.media_queue_active",
+                },
+            ],
+        },
+    ],
 }
 
 # Bundled static files only (the admin console's and the API docs' bundles), collected into the

@@ -10,19 +10,32 @@ confirmation page that shows the content and carries the review's `version` and
 
 from __future__ import annotations
 
+import logging
+
 from django.contrib import admin
+from django.db.models import Prefetch, Value, prefetch_related_objects
+from django.db.models.functions import Coalesce, NullIf
 from django.template.response import TemplateResponse
 from django.utils import timezone
+from django.utils.html import format_html
 
 from octoreview.audit.models import AuditLog
-from octoreview.console.base import ModerationModelAdmin, ReadOnlyModelAdmin, pretty_json
-from octoreview.entities.models import ApplicationSettings, Entity
+from octoreview.console.base import (
+    QueueModelAdmin,
+    ReadOnlyModelAdmin,
+    bounded_selection,
+    pretty_json,
+    warn_left_the_list,
+)
+from octoreview.console.navigation import MEDIA_QUEUE, REVIEW_QUEUE
+from octoreview.entities.models import ApplicationSettings, Entity, ModerationMode
 from octoreview.events.models import OutboxEvent
 from octoreview.lifecycle import transitions
 from octoreview.lifecycle.media import moderate_media
 from octoreview.lifecycle.services import transition_review
+from octoreview.media import files
 from octoreview.media import selectors as media_selectors
-from octoreview.media.models import MediaStatus, ReviewMedia
+from octoreview.media.models import VISIBLE_MODERATION, MediaStatus, ReviewMedia
 from octoreview.reviews.models import Review, ReviewRevision
 from octoreview.service_auth.models import ServiceClient, ServiceClientGrant
 
@@ -114,9 +127,20 @@ class OutboxEventAdmin(ReadOnlyModelAdmin):
 
 @admin.register(ApplicationSettings)
 class ApplicationSettingsAdmin(ReadOnlyModelAdmin):
-    list_display = ("tenant_id", "application_id", "moderation_mode", "max_storage_bytes")
+    # The third column stays at index 2, so a sorted 1.0.0 bookmark (`?o=2`) keeps working.
+    list_display = ("tenant_id", "application_id", "moderation_mode_in_effect", "max_storage_bytes")
     search_fields = ("tenant_id", "application_id")
     ordering = ("tenant_id", "application_id")
+
+    # Sorts by the mode that applies, the value shown: a null or empty mode sorts with an
+    # explicit auto_publish (ApplicationSettings.effective_moderation_mode).
+    @admin.display(
+        description="Moderation mode",
+        ordering=Coalesce(NullIf("moderation_mode", Value("")), Value(ModerationMode.AUTO_PUBLISH)),
+    )
+    def moderation_mode_in_effect(self, obj) -> str:
+        # Null inherits the server default, so it reads as the mode that applies, not "-".
+        return obj.effective_moderation_mode
 
 
 @admin.register(Entity)
@@ -155,6 +179,72 @@ def confirm_page(modeladmin, request, queryset, *, action: str, title: str, rows
     )
 
 
+logger = logging.getLogger("octoreview.console")
+
+
+class Previews:
+    """The moderator's file links for one confirmation page, and the line shown instead of a
+    link that could not be signed."""
+
+    def __init__(self, request):
+        self.request = request
+        self.now = timezone.now()
+        self.failed: list[tuple[str, str]] = []
+
+    def link(self, media: ReviewMedia) -> dict:
+        """`{"url": <link>}`, or `{"url": None, "unavailable": <the line shown instead>}`."""
+
+        result = media_selectors.media_url(
+            media, media_selectors.MODERATOR, now=self.now, cause=True
+        )
+        if result.get("url"):
+            return {"url": result["url"]}
+        if result.get("url_unavailable") != "signing":
+            return {"url": None, "unavailable": "No stored file for this item."}
+        cause = result.get("cause", "unknown")
+        self.failed.append((str(media.id), cause))
+        # The class name only, never the exception's message, which can name a bucket or key.
+        return {
+            "url": None,
+            "unavailable": (
+                f"Preview unavailable: the {files.backend_name()} storage backend could not "
+                f"sign a link to this file ({cause}; request {self.request_id}). Cancel and try "
+                "once more; if it fails again, the storage backend needs attention "
+                "(docs/operations.md, “Preview unavailable”). Approving now approves this file "
+                "unseen."
+            ),
+        }
+
+    @property
+    def request_id(self) -> str | None:
+        return getattr(self.request, "request_id", None)
+
+    def log(self) -> None:
+        """One warning per page render with any signing failure (read-path signing is not
+        otherwise logged); ids, backend and causes only, no URL, storage key or credential."""
+
+        if not self.failed:
+            return
+        logger.warning(
+            "console_preview_unsigned",
+            extra={
+                "request_id": self.request_id,
+                "event": {
+                    "failed": len(self.failed),
+                    "backend": files.backend_name(),
+                    "causes": sorted({cause for _, cause in self.failed}),
+                    "media_ids": [media_id for media_id, _ in self.failed[:5]],
+                },
+            },
+        )
+
+
+def verbatim(value: str) -> str:
+    """A value shown with every space kept (HTML collapses runs of spaces), escaped."""
+
+    return format_html('<span style="white-space: pre-wrap">{}</span>', value)
+
+
 def versions_from(request, review_id) -> tuple[int | None, int | None]:
     """The review versions the confirmation page showed; None (refused) when absent."""
 
@@ -166,7 +256,8 @@ def versions_from(request, review_id) -> tuple[int | None, int | None]:
 
 
 @admin.register(Review)
-class ReviewAdmin(ModerationModelAdmin):
+class ReviewAdmin(QueueModelAdmin):
+    queue = REVIEW_QUEUE
     list_display = (
         "title",
         "rating",
@@ -194,34 +285,51 @@ class ReviewAdmin(ModerationModelAdmin):
 
     @admin.action(description="Publish selected reviews (after confirming their content)")
     def publish_selected(self, request, queryset):
+        reviews = bounded_selection(request, queryset, "publish")
+        if reviews is None:
+            return None
         if request.POST.get("confirm") != "yes":
-            now = timezone.now()
+            # Publishing makes the review's ready attachments in a visible moderation state
+            # public too (media uploaded while it was pending carry `none`), so the moderator
+            # sees each one here, not only a count. One query for the whole selection.
+            prefetch_related_objects(
+                reviews,
+                Prefetch(
+                    "media",
+                    queryset=ReviewMedia.objects.filter(
+                        status=MediaStatus.READY, moderation_status__in=VISIBLE_MODERATION
+                    ).order_by("position", "created_at", "id"),
+                    to_attr="public_media",
+                ),
+            )
+            warn_left_the_list(request, reviews)
+            if not reviews:
+                return None
+            previews = Previews(request)
             rows = []
-            for review in queryset:
-                # Publishing makes the review's ready attachments public too (media uploaded
-                # while it was pending carry moderation status `none`), so the moderator sees
-                # each one here, not only a count.
+            for review in reviews:
                 attachments = [
                     {
                         "label": f"{media.kind} {media.content_type}, {media.size_bytes} bytes",
-                        "url": media_selectors.media_url(
-                            media, media_selectors.MODERATOR, now=now
-                        ).get("url"),
+                        **previews.link(media),
                     }
-                    for media in review.media.filter(status=MediaStatus.READY).order_by(
-                        "position", "created_at", "id"
-                    )
+                    for media in review.public_media
                 ]
                 rows.append(
                     {
                         "id": review.id,
                         "label": f"{'★' * review.rating} {review.title or '(no title)'}",
-                        "details": [review.body or "(no body)", f"status {review.status}"],
+                        "details": [
+                            review.body or "(no body)",
+                            f"status {review.status}",
+                            f"tenant {review.tenant_id}, application {review.application_id}",
+                        ],
                         "attachments": attachments,
                         "version": review.version,
                         "media_version": review.media_version,
                     }
                 )
+            previews.log()
             return confirm_page(
                 self, request, queryset, action="publish_selected", title="Publish", rows=rows
             )
@@ -237,7 +345,7 @@ class ReviewAdmin(ModerationModelAdmin):
                 expected_media_version=expected_media_version,
             )
 
-        self.run_each(request, queryset, publish, "Published")
+        self.run_each(request, reviews, publish, "Published")
         return None
 
     @admin.action(description="Reject selected reviews")
@@ -255,12 +363,53 @@ class ReviewAdmin(ModerationModelAdmin):
 
 @admin.register(ReviewRevision)
 class ReviewRevisionAdmin(ReadOnlyModelAdmin):
-    list_display = ("review", "rating", "title", "base_version", "created_at")
+    # Revisions are decided through the API (the note above the list says how); the appended
+    # columns carry every value those calls need. Appended, so 1.0.0 sort bookmarks keep theirs.
+    list_display = (
+        "review",
+        "rating",
+        "title",
+        "base_version",
+        "created_at",
+        "review_uuid",
+        "revision_uuid",
+        "review__tenant_id",
+        "review__application_id",
+        "namespace_type",
+        "namespace_id",
+    )
+    list_select_related = ("review",)
     ordering = ("-created_at", "-id")
+    list_before_template = "console/revision_note.html"
+
+    @admin.display(description="Review id", ordering="review__id")
+    def review_uuid(self, obj) -> str:
+        return str(obj.review_id)
+
+    # The API decides the revision the operator saw: a newer edit has a new id and is refused
+    # with revision_superseded (docs/spec.md 4.4).
+    @admin.display(description="Revision id", ordering="id")
+    def revision_uuid(self, obj) -> str:
+        return str(obj.id)
+
+    # Two columns, not "type/id": either part may contain "/" (core.namespaces), and each is
+    # one header. "global" is a reserved type, so it cannot be mistaken for a real one.
+    # The API keeps namespace values as sent, spaces included, so the cell keeps every space:
+    # an operator copies it into a header.
+    @admin.display(description="Namespace type", ordering="review__namespace_type")
+    def namespace_type(self, obj) -> str:
+        return verbatim(obj.review.namespace_type or "global")
+
+    @admin.display(description="Namespace id", ordering="review__namespace_id")
+    def namespace_id(self, obj) -> str | None:
+        value = obj.review.namespace_id
+        return None if value is None else verbatim(value)
 
 
 @admin.register(ReviewMedia)
-class ReviewMediaAdmin(ModerationModelAdmin):
+class ReviewMediaAdmin(QueueModelAdmin):
+    queue = MEDIA_QUEUE
+    # tenant and application are appended, so every 1.0.0 column keeps its `o=` index.
     list_display = (
         "review",
         "kind",
@@ -269,6 +418,8 @@ class ReviewMediaAdmin(ModerationModelAdmin):
         "content_type",
         "size_bytes",
         "created_at",
+        "tenant_id",
+        "application_id",
     )
     list_filter = ("status", "moderation_status", "kind")
     search_fields = ("id",)
@@ -277,24 +428,35 @@ class ReviewMediaAdmin(ModerationModelAdmin):
 
     @admin.action(description="Approve selected media (after viewing them)")
     def approve_selected(self, request, queryset):
-        queryset = queryset.select_related("review")
+        items = bounded_selection(request, queryset.select_related("review"), "approve")
+        if items is None:
+            return None
         if request.POST.get("confirm") != "yes":
-            now = timezone.now()
+            warn_left_the_list(request, items)
+            if not items:
+                return None
+            previews = Previews(request)
             rows = []
-            for media in queryset:
+            for media in items:
                 review = media.review
-                url = media_selectors.media_url(media, media_selectors.MODERATOR, now=now)
                 rows.append(
                     {
                         "id": media.id,
                         "label": f"{media.kind} {media.content_type}, {media.size_bytes} bytes",
-                        "details": [f"review: {review.title or review.id}"],
-                        "url": url.get("url"),
+                        # The review's full id tells apart reviews with no or equal titles, and
+                        # the Reviews list finds it. Its status: approving media on a hidden or
+                        # removed review does not make it public.
+                        "details": [
+                            f"review {review.id}: {review.title or '(no title)'} ({review.status})",
+                            f"tenant {media.tenant_id}, application {media.application_id}",
+                        ],
+                        **previews.link(media),
                         # The guard is on the review: approving shows media publicly.
                         "version": review.version,
                         "media_version": review.media_version,
                     }
                 )
+            previews.log()
             return confirm_page(
                 self, request, queryset, action="approve_selected", title="Approve", rows=rows
             )
@@ -318,7 +480,7 @@ class ReviewMediaAdmin(ModerationModelAdmin):
             )
             chained[media.review_id] = (expected[0], expected[1] + 1)
 
-        self.run_each(request, queryset, approve, "Approved")
+        self.run_each(request, items, approve, "Approved")
         return None
 
     @admin.action(description="Reject selected media")

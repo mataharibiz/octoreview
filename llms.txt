@@ -20,7 +20,7 @@ keeps it, the error catalog, the event catalog and the SDK surface in step with 
 - [Events](docs/events.md): the outbox envelope, webhook signature and every event payload
 - [SDK surface](docs/sdk-surface.yaml): each operation's Go, PHP and JS method, retry class and parameters ([table](docs/sdk-surface.md))
 - [Compose stack](compose.yaml): the development stack (`make up`, `make up-s3`, `make quickstart`); `make run` serves without Docker
-- [Operations](docs/operations.md): metrics and their fields, alerts, scheduled jobs, failure playbooks, erasure copies, secret rotation
+- [Operations](docs/operations.md): metrics and their fields, alerts, scheduled jobs, failure playbooks, erasure copies, secret rotation, the admin console and its moderation queue recipes
 - [Deployment](docs/deployment.md): the container image, gunicorn settings, migrations, reverse-proxy timeouts and body limits, Kubernetes and single-host setup
 - [Kubernetes manifests](deploy/kubernetes/deployment.yaml): the API Deployment; the directory also holds the migrate Job and the CronJobs
 - [Single-host compose](deploy/docker/compose.yaml): production compose with migrate, dispatcher and cleanup

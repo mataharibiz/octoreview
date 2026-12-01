@@ -144,6 +144,10 @@ docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD octoreview python manage.py 
 unset DJANGO_SUPERUSER_PASSWORD
 ```
 
+The demo application publishes reviews at once, so the console's moderation queues start empty;
+[Filling a local moderation queue](docs/operations.md#filling-a-local-moderation-queue) puts
+reviews and a photo in them.
+
 ### Try it out
 
 Swagger's "Try it out" is on for `make run` and `make up` only; anywhere else the page is a

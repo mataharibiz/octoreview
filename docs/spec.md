@@ -1020,12 +1020,21 @@ resource keeps the resource message.
   entities, reviews (moderation actions through the domain services) and media. Status, rating and
   counter fields are read-only in it. `OCTOREVIEW_ADMIN_ENABLED` defaults to off in the production
   image and on in compose. The registrations live in `octoreview.console`, a presentation layer
-  beside `octoreview.api`. Every model is read-only. Moderation actions (reviews: publish, reject,
-  hide, remove; media: approve, reject) call the lifecycle services with an `admin:<username>`
-  actor. Publish and approve go through a confirmation page that shows the content and carries
-  `expected_version` / `expected_media_version`, so the version guard of 4.4 holds. The site
-  admits active superusers only, and `check --deploy` warns (`octoreview.W001`) when it is on with
-  DEBUG off. Its home page links to the docs pages (5.4) while they are on.
+  beside `octoreview.api`. Every octoreview model is read-only; Users and Groups are editable
+  Django auth models. The sidebar groups the pages under Moderation, Entities, Diagnostics and
+  Access, the home page lists the same pages with a line each, and Reviews and Review media each
+  have an "Awaiting moderation" tab (pending reviews; ready media pending moderation), oldest
+  first. Moderation actions (reviews: publish, reject, hide, remove; media: approve, reject) call
+  the lifecycle services with an `admin:<username>` actor. Publish and approve go through a
+  confirmation page that shows the content and carries `expected_version` /
+  `expected_media_version`, so the version guard of 4.4 holds; a file whose link the storage
+  backend could not sign gets a line saying so instead of a link. A confirmation takes at most 100
+  items, and every action skips, with a warning, selected items that left the list it was posted
+  from. A list page the list no longer reaches (it shrank while a moderator worked it) shows the
+  last page instead of Django's reset to the bare list, so an action posted from it still runs. A
+  queue view, and its marked tab, needs each queue filter once with the queue's value: a repeated
+  key filters on any of its values. The site admits active superusers only, and `check --deploy` warns (`octoreview.W001`)
+  when it is on with DEBUG off. Its home page links to the docs pages (5.4) while they are on.
   [`operations.md`](operations.md) covers enabling it.
 
 ## 14. Management commands

@@ -121,16 +121,170 @@ by hand. The REST API stays the product surface.
   `python manage.py createsuperuser` (in compose:
   `docker compose exec octoreview python manage.py createsuperuser`).
 - **Who gets in.** Active superusers only; a staff account without superuser cannot enter.
+- **Finding a page.** The sidebar groups the pages by task: Moderation (Reviews, Review media,
+  Review revisions), Entities (Entities, Application settings), Diagnostics (Audit logs, Outbox
+  events) and Access (Service clients, Service client grants, Users, Groups). The home page lists
+  the same groups with one line on what each page holds; below 1280px wide, where the sidebar
+  starts closed, it is the first menu.
+- **Keys.** With focus outside a form field (a text box or a checkbox; Tab to a link first),
+  Ctrl+K (Cmd+K on macOS) finds a page by name, the two moderation queues and the home page
+  included; `[` shows or hides the sidebar, does not move focus, and may not fire on keyboard
+  layouts that type `[` with AltGr; Shift+? lists every shortcut.
+- **Moderation queues.** Reviews and Review media each have an "Awaiting moderation" tab: pending
+  reviews, and ready media waiting for approval, oldest first unless you sort by a column. A
+  review waits there when its application was in pre-moderation as the review was created, and a
+  file added to a published review when its application was in pre-moderation as its upload
+  completed. Switching the mode back leaves waiting items waiting until someone decides them. An
+  application with no settings row, or an empty mode, auto-publishes; Application settings shows
+  the mode in effect.
 - **What it does.**
-  - Every model is read-only: service keys (the key hash never shows), grants, entities,
-    application settings, reviews, revisions, media, audit logs and outbox events.
+  - Every octoreview model is read-only: service clients (the key hash never shows), service
+    client grants, entities, application settings, reviews, revisions, media, audit logs and
+    outbox events. Users and Groups are editable Django auth models; their edits show on each
+    account's or group's History page (Django's `django_admin_log`), not in Audit logs. Groups
+    grant nothing: the console admits superusers only.
   - Moderation actions call the same lifecycle services as the API, recorded with the actor
     `admin:<username>`. Reviews can be rejected, hidden or removed. Publishing a review or
-    approving a media item first shows a confirmation page with the content (and a link to the
-    file); a review that changed after that page rendered is refused, and you reload it.
+    approving a media item first shows a confirmation page that lists the content, each row's
+    tenant and application, and a link to each file; a review that changed after that page
+    rendered is refused, and you reload it. One confirmation takes at most 100 items. Selected
+    items that left the list before the action (someone else decided them, or they no longer
+    match its filter) are named in a warning and left untouched. When the list shrinks past the
+    page you are on, the action still runs and you land on the list's last page.
+  - Review revisions are decided through the API, not the console ("Deciding a review revision"
+    below).
 - **In production.** Serve it over HTTPS to trusted operators only (a VPN or an IP allowlist on
   `/admin/`). `manage.py check --deploy` warns (`octoreview.W001`) while it is on with DEBUG off.
   Its static files are collected into the image and served by the app.
+
+### Filling a local moderation queue
+
+The queues fill only while an application is in pre-moderation, and the demo application
+auto-publishes. On the Compose stack (`make up`, after `createsuperuser`), these two blocks put
+two reviews in the Reviews queue and one photo in the Review media queue, using the variables
+`make up` writes to `.octoreview-dev.env`. Block 1 saves the application's settings, switches
+only the moderation mode, and creates two reviews:
+
+```sh
+. ./.octoreview-dev.env
+auth=(-H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
+api=$OCTOREVIEW_BASE_URL/api/v1
+app=$OCTOREVIEW_APPLICATION_ID
+curl -sSf "${auth[@]}" "$api/applications/$app/settings" | python3 -c 'import json, sys
+d = json.load(sys.stdin)["data"]
+keys = ("max_images", "max_videos", "max_image_bytes", "max_video_bytes",
+        "allowed_content_types", "moderation_mode", "max_storage_bytes")
+print(json.dumps({k: d[k] for k in keys}))' > queue-settings.json
+python3 -c 'import json; d = json.load(open("queue-settings.json"))
+d["moderation_mode"] = "pre_moderation"; print(json.dumps(d))' |
+  curl -sSf -X PUT "${auth[@]}" -H 'Content-Type: application/json' -d @- \
+    "$api/applications/$app/settings" > /dev/null
+for n in 1 2; do
+  curl -sSf "${auth[@]}" -H 'Content-Type: application/json' "$api/reviews" -d "{
+    \"application_id\": \"$app\", \"entity_type\": \"product\", \"external_id\": \"sku-queue\",
+    \"author_id\": \"queue-$n-$(date +%s)\", \"rating\": 4, \"title\": \"Waiting $n\"}" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["id"])'
+done > queue-reviews.txt
+```
+
+Both reviews now wait under Reviews, "Awaiting moderation". Publish one from there. Block 2 then
+adds a photo to the published review, which waits under Review media, "Awaiting moderation",
+and puts the saved settings back:
+
+```sh
+. ./.octoreview-dev.env
+auth=(-H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
+api=$OCTOREVIEW_BASE_URL/api/v1
+app=$OCTOREVIEW_APPLICATION_ID
+for id in $(cat queue-reviews.txt); do
+  status=$(curl -sSf "${auth[@]}" "$api/reviews/$id?application_id=$app" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["status"])')
+  [ "$status" = published ] && review=$id
+done
+python3 - <<'PY'
+import struct, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(b"\x00\xff\x99\x00")) + chunk(b"IEND", b"")
+open("queue-photo.png", "wb").write(png)
+PY
+size=$(wc -c < queue-photo.png | tr -d ' ')
+curl -sSf "${auth[@]}" -H 'Content-Type: application/json' \
+  "$api/reviews/$review/media?application_id=$app" \
+  -d "{\"kind\": \"image\", \"content_type\": \"image/png\", \"size_bytes\": $size}" > queue-intent.json
+media=$(python3 -c 'import json; print(json.load(open("queue-intent.json"))["data"]["media"]["id"])')
+python3 -c 'import json; u = json.load(open("queue-intent.json"))["data"]["upload"]
+print(u["url"]); [print(f"{k}: {v}") for k, v in u["headers"].items()]' > queue-upload.txt
+headers=(); while IFS= read -r h; do headers+=(-H "$h"); done < <(tail -n +2 queue-upload.txt)
+curl -sSf -X PUT "${headers[@]}" --data-binary @queue-photo.png "$(head -n 1 queue-upload.txt)"
+curl -sSf "${auth[@]}" -H 'Content-Type: application/json' -d '{}' > /dev/null \
+  "$api/reviews/$review/media/$media/complete?application_id=$app"
+curl -sSf -X PUT "${auth[@]}" -H 'Content-Type: application/json' -d @queue-settings.json \
+  "$api/applications/$app/settings" > /dev/null
+```
+
+Until block 2 restores the settings, the demo application stays in pre-moderation, so
+`make quickstart` and the SDK quickstarts create pending reviews too. If a run stops between the
+blocks, restore the settings on their own:
+
+```sh
+. ./.octoreview-dev.env
+curl -sSf -X PUT -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
+  -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" -H 'Content-Type: application/json' \
+  -d @queue-settings.json \
+  "$OCTOREVIEW_BASE_URL/api/v1/applications/$OCTOREVIEW_APPLICATION_ID/settings"
+```
+
+### Deciding a review revision
+
+Review revisions lists pending edits to published reviews; the console cannot decide them. Check
+the edit on its row (open it for the body), then use a key with `reviews:read` and
+`reviews:moderate` (the demo key has both), the row's "Review id" and "Revision id", and the
+row's tenant and application. For a row whose Namespace type is not "global", also send its
+Namespace type and Namespace id as `X-Namespace-Type` and `X-Namespace-ID` on every call.
+Replace `ROW_REVIEW_ID` and `ROW_REVISION_ID` with the row's values:
+
+```sh
+. ./.octoreview-dev.env
+auth=(-H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
+api=$OCTOREVIEW_BASE_URL/api/v1
+app=$OCTOREVIEW_APPLICATION_ID
+review=ROW_REVIEW_ID
+revision=ROW_REVISION_ID
+read -r version media_version < <(curl -sSf "${auth[@]}" "$api/reviews/$review?application_id=$app" |
+  python3 -c 'import json, sys; d = json.load(sys.stdin)["data"]; print(d["version"], d["media_version"])')
+curl -sS "${auth[@]}" -H 'Content-Type: application/json' \
+  "$api/reviews/$review/revision/approve?application_id=$app" \
+  -d "{\"revision_id\": \"$revision\", \"expected_version\": $version, \"expected_media_version\": $media_version}"
+# or reject it:
+# curl -sS "${auth[@]}" -H 'Content-Type: application/json' \
+#   "$api/reviews/$review/revision/reject?application_id=$app" -d "{\"revision_id\": \"$revision\"}"
+```
+
+A 409 names what moved:
+
+- `review_changed`: the review's `version` or `media_version` moved. Read the review again and
+  retry once.
+- `revision_superseded`: a newer edit replaced the one you checked. Reload Review revisions,
+  check the new row, and decide that one.
+- `revision_stale`: the review moved past the revision's base, so approving cannot succeed.
+  Reject it.
+
+### Preview unavailable
+
+A confirmation row shows "Preview unavailable: the <backend> storage backend could not sign a link
+to this file (<cause>; request <request id>)" when the storage backend could not sign the file's
+link:
+
+- `StorageError`: the backend refused, or could not be reached.
+- `CredentialsExpiring`: the backend's credentials expire before the link would.
+
+Each page with such a row logs one warning, `console_preview_unsigned`, carrying the
+`request_id` and an `event` with the number of files, the backend, the causes and up to five
+media ids; search the logs by the request id. Check the backend's credentials and bucket
+([`storage.md`](storage.md)), then cancel and try once more. Approving anyway approves the file
+unseen: it is public while its review is published.
 
 ## Rotating secrets
 

@@ -1,0 +1,24 @@
+{% extends "admin/change_list.html" %}
+{% comment %}
+The Reviews and Review media lists (QueueModelAdmin.change_list_template). An empty
+"Awaiting moderation" view says what that means, in the layout and classes of unfold's
+empty_results.html, without its "Create a new item" and "Reset filters": the lists are read-only,
+and resetting would leave the queue. Every other case renders unfold's own block.
+{% endcomment %}
+{% block result_list %}
+    {% if queue_view and not cl.result_count %}
+    <div class="bg-white border border-base-200 flex flex-col items-center px-8 py-24 rounded-b-default shadow-xs dark:bg-base-900 dark:border-base-800">
+        <div class="border border-base-300 border-dashed flex h-24 items-center justify-center mb-8 rounded-full w-24 dark:border-base-700">
+            <span class="material-symbols-outlined text-base-500 text-5xl! dark:text-base-400" aria-hidden="true">inbox</span>
+        </div>
+        {% if cl.queue_narrowed %}
+        <h2 class="font-semibold mb-1 text-xl text-font-important-light tracking-tight dark:text-font-important-dark">No waiting item matches the search or filters.</h2>
+        <p class="text-center"><a href="{{ queue_url }}" class="underline">Show the whole queue</a></p>
+        {% else %}
+        <h2 class="font-semibold mb-1 text-xl text-font-important-light tracking-tight dark:text-font-important-dark">Nothing is waiting.</h2>
+        {% endif %}
+    </div>
+    {% else %}
+    {{ block.super }}
+    {% endif %}
+{% endblock %}

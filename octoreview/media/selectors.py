@@ -90,8 +90,14 @@ def audience_for(media: ReviewMedia, review: Review, *, moderator: bool, author_
     return None
 
 
-def media_url(media: ReviewMedia, audience: str | None, *, now: datetime) -> dict:
-    """`{"url": ...}`, or `url: null` plus `url_unavailable` when signing failed."""
+def media_url(
+    media: ReviewMedia, audience: str | None, *, now: datetime, cause: bool = False
+) -> dict:
+    """`{"url": ...}`, or `url: null` plus `url_unavailable` when signing failed.
+
+    `cause=True` (the console only) adds the exception's class name to a signing failure; the
+    API spreads this dict into its media representation, which never carries it.
+    """
 
     if audience is None or not media.storage_key:
         return {"url": None}
@@ -107,8 +113,11 @@ def media_url(media: ReviewMedia, audience: str | None, *, now: datetime) -> dic
         url = files.download_url(
             media.storage_key, media_id=media.id, audience=audience, expires_at=expires_at
         )
-    except (files.StorageError, files.CredentialsExpiring):
-        return {"url": None, "url_unavailable": "signing"}
+    except (files.StorageError, files.CredentialsExpiring) as exc:
+        failure = {"url": None, "url_unavailable": "signing"}
+        if cause:
+            failure["cause"] = type(exc).__name__
+        return failure
     result = {"url": url, "url_expires_at": expires_at.isoformat()}
     # Only a URL that outlives its epoch may be reused within it; one capped by short-lived
     # credentials is signed per request (docs/spec.md section 8).

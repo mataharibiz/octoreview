@@ -33,9 +33,15 @@ def queue_url(changelist: str, queue: dict[str, str]) -> str:
 
 
 def queue_requested(queue: dict[str, str], params) -> bool:
-    """`params` (`request.GET`, or a changelist's `params`) holds every pair of `queue`."""
+    """`params` (`request.GET`, or a changelist's `filter_params`) filters on exactly the queue.
 
-    return bool(queue) and all(params.get(key) == value for key, value in queue.items())
+    Each queue key must come once, with the queue's value: Django filters a repeated key on any
+    of its values, so `status__exact=rejected&status__exact=pending` also lists rejected reviews
+    and is not the queue. (`ChangeList.params` keeps only a key's last value, so it cannot tell.)
+    """
+
+    given = dict(params.lists() if hasattr(params, "lists") else params.items())
+    return bool(queue) and all(given.get(key) == [value] for key, value in queue.items())
 
 
 def review_queue_requested(params) -> bool:

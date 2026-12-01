@@ -17,6 +17,7 @@ from django.db.models import Prefetch, Value, prefetch_related_objects
 from django.db.models.functions import Coalesce, NullIf
 from django.template.response import TemplateResponse
 from django.utils import timezone
+from django.utils.html import format_html
 
 from octoreview.audit.models import AuditLog
 from octoreview.console.base import (
@@ -238,6 +239,12 @@ class Previews:
         )
 
 
+def verbatim(value: str) -> str:
+    """A value shown with every space kept (HTML collapses runs of spaces), escaped."""
+
+    return format_html('<span style="white-space: pre-wrap">{}</span>', value)
+
+
 def versions_from(request, review_id) -> tuple[int | None, int | None]:
     """The review versions the confirmation page showed; None (refused) when absent."""
 
@@ -387,13 +394,16 @@ class ReviewRevisionAdmin(ReadOnlyModelAdmin):
 
     # Two columns, not "type/id": either part may contain "/" (core.namespaces), and each is
     # one header. "global" is a reserved type, so it cannot be mistaken for a real one.
+    # The API keeps namespace values as sent, spaces included, so the cell keeps every space:
+    # an operator copies it into a header.
     @admin.display(description="Namespace type", ordering="review__namespace_type")
     def namespace_type(self, obj) -> str:
-        return obj.review.namespace_type or "global"
+        return verbatim(obj.review.namespace_type or "global")
 
     @admin.display(description="Namespace id", ordering="review__namespace_id")
     def namespace_id(self, obj) -> str | None:
-        return obj.review.namespace_id
+        value = obj.review.namespace_id
+        return None if value is None else verbatim(value)
 
 
 @admin.register(ReviewMedia)

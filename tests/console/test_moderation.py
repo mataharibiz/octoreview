@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 
 import pytest
+from django.contrib import admin
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -438,6 +440,46 @@ def test_selecting_across_pages_never_warns(console, root_client):
     assert not any("no longer in this list" in message for message in messages_of(done))
     second.refresh_from_db()
     assert second.status == ReviewStatus.REJECTED
+
+
+# --- a page that shrank ----------------------------------------------------------------------
+
+
+def test_an_action_on_a_page_the_queue_no_longer_has_still_runs(console, root_client, monkeypatch):
+    # Two rows a page: the third page holds one row until another moderator decides a review.
+    # Django would answer the POST, and the redirect after it, with the bare list at `?e=1`.
+    monkeypatch.setattr(admin.site._registry[Review], "list_per_page", 2)
+    start = timezone.now() - timedelta(hours=1)
+    reviews = [
+        make_review(author_id=f"u{number}", created_at=start + timedelta(minutes=number))
+        for number in range(5)
+    ]
+    reject_elsewhere(reviews[0])
+    page_three = f"{REVIEW_QUEUE_URL}&p=3"
+
+    done = act(root_client, page_three, "reject_selected", reviews[4].id)
+
+    assert done.status_code == 302
+    assert done.url == page_three
+    assert "Rejected 1 item(s)." in messages_of(done)
+    reviews[4].refresh_from_db()
+    assert reviews[4].status == ReviewStatus.REJECTED
+    last_page = root_client.get(page_three)
+    assert last_page.status_code == 200
+    html = last_page.content.decode()
+    assert f"{REVIEWS}{reviews[3].id}/change/" in html  # the last page: 3 pending, 2 a page
+    assert f"{REVIEWS}{reviews[1].id}/change/" not in html
+
+
+def test_a_page_below_one_still_resets_the_list(console, root_client, monkeypatch):
+    monkeypatch.setattr(admin.site._registry[Review], "list_per_page", 2)
+    for number in range(3):
+        make_review(author_id=f"u{number}")
+
+    response = root_client.get(f"{REVIEW_QUEUE_URL}&p=0")
+
+    assert response.status_code == 302
+    assert response.url == f"{REVIEWS}?e=1"
 
 
 # --- escaping ---------------------------------------------------------------------------------

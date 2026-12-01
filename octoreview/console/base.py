@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
+from django.contrib.admin.options import IncorrectLookupParameters
 from django.contrib.admin.views.main import ORDER_VAR, PAGE_VAR, SEARCH_VAR
 from django.http import HttpRequest
 from django.utils.html import format_html
@@ -148,16 +149,30 @@ def warn_left_the_list(request, rows) -> int:
 
 
 class QueueChangeList(ChangeList):
-    """Draws the header's sort arrows from the queue's order on a queue view.
+    """The Reviews and Review media lists: queue-aware sort arrows, and a page that shrank.
 
     Django orders the rows with `ModelAdmin.get_ordering` but draws the arrows from the default
     ordering read here, so without this the "Created at" arrow would point the wrong way.
     """
 
     def _get_default_ordering(self):
-        if queue_requested(self.model_admin.queue, self.params):
+        if queue_requested(self.model_admin.queue, self.filter_params):
             return QUEUE_ORDERING
         return super()._get_default_ordering()
+
+    def get_results(self, request):
+        # A list shrinks while moderators work it, so the page in the URL can pass the last page
+        # between a GET and the action POST (or the redirect after it). Django answers that with
+        # the unfiltered list at `?e=1`, dropping the action without a message; show the last
+        # page instead. Any other bad page still raises.
+        try:
+            super().get_results(request)
+        except IncorrectLookupParameters:
+            paginator = self.model_admin.get_paginator(request, self.queryset, self.list_per_page)
+            if self.page_num <= paginator.num_pages:
+                raise
+            self.page_num = paginator.num_pages
+            super().get_results(request)
 
 
 class QueueModelAdmin(ModerationModelAdmin):

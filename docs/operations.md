@@ -149,7 +149,8 @@ by hand. The REST API stays the product surface.
     tenant and application, and a link to each file; a review that changed after that page
     rendered is refused, and you reload it. One confirmation takes at most 100 items. Selected
     items that left the list before the action (someone else decided them, or they no longer
-    match its filter) are named in a warning and left untouched.
+    match its filter) are named in a warning and left untouched. When the list shrinks past the
+    page you are on, the action still runs and you land on the list's last page.
   - Review revisions are decided through the API, not the console ("Deciding a review revision"
     below).
 - **In production.** Serve it over HTTPS to trusted operators only (a VPN or an IP allowlist on

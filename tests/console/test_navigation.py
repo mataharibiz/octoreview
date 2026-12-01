@@ -498,11 +498,16 @@ def test_the_tabs_are_links(console, root_client):
     assert found == {"All media": MEDIA, "Awaiting moderation": MEDIA_TAB}
 
 
-def test_a_status_matching_neither_tab_marks_neither(console, root_client):
-    html = root_client.get(REVIEWS, {"status__exact": "published"}).content.decode()
+# A repeated key filters on any of its values, so it lists more than the queue.
+@pytest.mark.parametrize("status", ["published", ["rejected", "pending"]])
+def test_a_status_matching_neither_tab_marks_neither(console, root_client, status):
+    make_review(status=ReviewStatus.REJECTED)
+    html = root_client.get(REVIEWS, {"status__exact": status}).content.decode()
 
     assert tab_titles(html) == ["All reviews", "Awaiting moderation"]
     assert tab_titles(html, active=True) == []
+    assert "unless you sort by a column" not in html
+    assert "Nothing is waiting." not in html
 
 
 @pytest.mark.parametrize(
@@ -512,6 +517,8 @@ def test_a_status_matching_neither_tab_marks_neither(console, root_client):
         ({"status__exact": "pending"}, True, False),
         ({"status__exact": "pending", "q": "late", "p": "2", "o": "3"}, True, False),
         ({"status__exact": "published"}, False, False),
+        ({"status__exact": ["rejected", "pending"]}, False, False),
+        ({"status__exact": ["pending", "pending"]}, False, False),
     ],
 )
 def test_the_review_tab_predicates(rf, query, review_queue, all_reviews):
@@ -533,6 +540,11 @@ def test_the_review_tab_predicates(rf, query, review_queue, all_reviews):
         ),
         ({"moderation_status__exact": "pending"}, False, False),
         ({"status__exact": "deleted"}, False, False),
+        (
+            {"status__exact": ["deleted", "ready"], "moderation_status__exact": "pending"},
+            False,
+            False,
+        ),
     ],
 )
 def test_the_media_tab_predicates(rf, query, media_queue, all_media):
@@ -540,6 +552,13 @@ def test_the_media_tab_predicates(rf, query, media_queue, all_media):
 
     assert navigation.media_queue_requested(request.GET) is media_queue
     assert navigation.all_media_active(request) is all_media
+
+
+def test_the_queue_predicate_reads_a_changelists_filter_params():
+    # QueueChangeList passes `filter_params`, a plain dict of value lists, not a QueryDict.
+    assert navigation.review_queue_requested({"status__exact": ["pending"], "q": ["late"]})
+    assert not navigation.review_queue_requested({"status__exact": ["rejected", "pending"]})
+    assert not navigation.review_queue_requested({})
 
 
 def test_each_filtered_tab_link_matches_its_queue(console):
@@ -743,13 +762,29 @@ def test_the_revisions_list_keeps_namespace_parts_apart():
     second = ReviewRevision(review=Review(namespace_type="a", namespace_id="b/c"))
 
     assert [revisions_admin.namespace_type(first), revisions_admin.namespace_id(first)] == [
-        "a/b",
-        "c",
+        verbatim_cell("a/b"),
+        verbatim_cell("c"),
     ]
     assert [revisions_admin.namespace_type(second), revisions_admin.namespace_id(second)] == [
-        "a",
-        "b/c",
+        verbatim_cell("a"),
+        verbatim_cell("b/c"),
     ]
+
+
+def verbatim_cell(value: str) -> str:
+    return f'<span style="white-space: pre-wrap">{value}</span>'
+
+
+def test_the_revisions_list_shows_namespace_parts_as_sent():
+    # The API keeps a namespace as sent, spaces included; the operator copies it into a header.
+    revisions_admin = admin.site._registry[ReviewRevision]
+    spaced = ReviewRevision(review=Review(namespace_type="shop  eu", namespace_id="<b>m 9</b>"))
+    unscoped = ReviewRevision(review=Review(namespace_type=None, namespace_id=None))
+
+    assert revisions_admin.namespace_type(spaced) == verbatim_cell("shop  eu")
+    assert revisions_admin.namespace_id(spaced) == verbatim_cell("&lt;b&gt;m 9&lt;/b&gt;")
+    assert revisions_admin.namespace_type(unscoped) == verbatim_cell("global")
+    assert revisions_admin.namespace_id(unscoped) is None
 
 
 def test_appended_columns_keep_the_released_sort_indexes():

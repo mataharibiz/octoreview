@@ -18,6 +18,7 @@ from django.contrib.admin.views.main import IGNORED_PARAMS, PAGE_VAR, SEARCH_VAR
 from django.core.paginator import EmptyPage, Paginator
 from django.http import HttpRequest
 from django.utils.html import format_html
+from django.utils.text import smart_split, unescape_string_literal
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
 from unfold.views import ChangeList
 
@@ -186,6 +187,12 @@ class QueueChangeList(ChangeList):
         # page shown. Same paginator, so the same count.
         if self.multi_page and self.page_num > self.paginator.num_pages:
             self.page_num = self.paginator.num_pages
+        if not self.show_full_result_count:
+            # No whole-table total: Unfold's header would read "N results (Show all)" on every
+            # page, its link opening the unfiltered list while the pagination bar's own "Show
+            # all" keeps this filter. Equal counts drop that header line; the footer still shows
+            # the count, and the "All" tab opens the unfiltered list.
+            self.full_result_count = self.result_count
 
 
 class QueueModelAdmin(ModerationModelAdmin):
@@ -223,14 +230,28 @@ class QueueModelAdmin(ModerationModelAdmin):
 def narrows_queue(queue: dict[str, str], params) -> bool:
     """A search, or a filter beyond the queue's own, hides some waiting items.
 
-    Django's display controls (sort, page, show all, facets, popup) hide nothing, and a search of
-    only spaces has no terms, so it matches every row.
+    Django's display controls (sort, page, show all, facets, popup) hide nothing, and neither
+    does a search without a term.
     """
 
     for key, value in params.items():
         if key == SEARCH_VAR:
-            if value.strip():
+            if has_search_term(value):
                 return True
         elif key not in queue and key not in IGNORED_PARAMS and key != PAGE_VAR:
+            return True
+    return False
+
+
+def has_search_term(search: str) -> bool:
+    """A non-empty term, split as `ModelAdmin.get_search_results` splits it.
+
+    Spaces give no term, and `""` or `''` unquote to an empty one, which matches every row.
+    """
+
+    for bit in smart_split(search):
+        if bit.startswith(('"', "'")) and bit[0] == bit[-1]:
+            bit = unescape_string_literal(bit)
+        if bit:
             return True
     return False

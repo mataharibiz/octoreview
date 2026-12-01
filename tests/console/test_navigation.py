@@ -674,7 +674,8 @@ def test_the_media_queue_note(console, root_client):
 @pytest.mark.parametrize("tab", [REVIEW_TAB, MEDIA_TAB])
 # Display controls hide no waiting item, and a search of only spaces matches every row.
 @pytest.mark.parametrize(
-    "display", [{}, {"all": ""}, {"_facets": "True"}, {"o": "-3"}, {"p": "1"}, {"q": "   "}]
+    "display",
+    [{}, {"all": ""}, {"_facets": "True"}, {"o": "-3"}, {"p": "1"}, {"q": "   "}, {"q": '""'}],
 )
 def test_an_empty_queue_says_nothing_is_waiting(console, root_client, tab, display):
     html = get(root_client, tab, **display)
@@ -685,7 +686,10 @@ def test_an_empty_queue_says_nothing_is_waiting(console, root_client, tab, displ
         assert vendor not in html, vendor
 
 
-@pytest.mark.parametrize("narrowing", [{"q": "nomatch"}, {"rating__exact": "1"}])
+@pytest.mark.parametrize(
+    "narrowing",
+    [{"q": "nomatch"}, {"q": "'' nomatch"}, {"q": '"no match"'}, {"rating__exact": "1"}],
+)
 def test_a_narrowed_queue_offers_the_whole_queue(console, root_client, narrowing):
     make_review(rating=4)
 
@@ -696,6 +700,19 @@ def test_a_narrowed_queue_offers_the_whole_queue(console, root_client, narrowing
     assert "Reset filters" not in html
     shown = [link for link in links(html) if link.get("text") == "Show the whole queue"]
     assert [link["href"] for link in shown] == [REVIEW_TAB]
+
+
+@pytest.mark.parametrize("path", [REVIEWS, REVIEW_TAB, MEDIA, MEDIA_TAB])
+def test_the_header_offers_no_show_all_that_leaves_the_list(console, root_client, path):
+    # Without the whole-table count, Unfold's header would link "Show all" to the bare list.
+    media = make_media(make_review(status=ReviewStatus.PUBLISHED))
+    ReviewMedia.objects.filter(pk=media.pk).update(status="ready", moderation_status="pending")
+    make_review(author_id="u2")
+
+    html = root_client.get(path).content.decode()
+
+    assert '(<a href="?">Show all</a>)' not in html
+    assert " result" not in text(element(html, "h1"))
 
 
 def test_a_queue_with_rows_renders_them(console, root_client):

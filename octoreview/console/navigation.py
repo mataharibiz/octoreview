@@ -28,8 +28,9 @@ def queue_url(changelist: str, queue: dict[str, str]) -> str:
 
 # --- which tab is active ----------------------------------------------------------------------
 # Search, sort, page and the other filters never change the active tab; a status filter that
-# matches neither tab (`?status__exact=published`) marks neither. Unfold's default match would
-# also light an unfiltered "All" tab on the filtered URL, hence the explicit `active` paths.
+# matches neither tab (`?status__exact=published`) marks neither. Every tab names its `active`
+# test: Unfold's default match would also light an unfiltered "All" tab on the filtered URL, and
+# drops blank values, so it would mark the queue tab where the list is not the queue view.
 
 
 def queue_requested(queue: dict[str, str], params) -> bool:
@@ -50,6 +51,14 @@ def review_queue_requested(params) -> bool:
 
 def media_queue_requested(params) -> bool:
     return queue_requested(MEDIA_QUEUE, params)
+
+
+def review_queue_active(request) -> bool:
+    return review_queue_requested(request.GET)
+
+
+def media_queue_active(request) -> bool:
+    return media_queue_requested(request.GET)
 
 
 def all_reviews_active(request) -> bool:

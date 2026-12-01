@@ -519,12 +519,14 @@ def test_a_status_matching_neither_tab_marks_neither(console, root_client, statu
         ({"status__exact": "published"}, False, False),
         ({"status__exact": ["rejected", "pending"]}, False, False),
         ({"status__exact": ["pending", "pending"]}, False, False),
+        ({"status__exact": ["pending", ""]}, False, False),
     ],
 )
 def test_the_review_tab_predicates(rf, query, review_queue, all_reviews):
     request = rf.get(REVIEWS, query)
 
     assert navigation.review_queue_requested(request.GET) is review_queue
+    assert navigation.review_queue_active(request) is review_queue
     assert navigation.all_reviews_active(request) is all_reviews
 
 
@@ -545,13 +547,30 @@ def test_the_review_tab_predicates(rf, query, review_queue, all_reviews):
             False,
             False,
         ),
+        ({"status__exact": "ready", "moderation_status__exact": ["pending", ""]}, False, False),
     ],
 )
 def test_the_media_tab_predicates(rf, query, media_queue, all_media):
     request = rf.get(MEDIA, query)
 
     assert navigation.media_queue_requested(request.GET) is media_queue
+    assert navigation.media_queue_active(request) is media_queue
     assert navigation.all_media_active(request) is all_media
+
+
+@pytest.mark.parametrize(
+    ("path", "query"),
+    [
+        (REVIEWS, {"status__exact": ["pending", ""]}),
+        (MEDIA, {"status__exact": "ready", "moderation_status__exact": ["pending", ""]}),
+    ],
+)
+def test_a_queue_key_repeated_blank_marks_no_tab(console, root_client, path, query):
+    # Unfold's own tab match drops blank values; the tab must agree with the queue view.
+    html = root_client.get(path, query).content.decode()
+
+    assert tab_titles(html, active=True) == []
+    assert "unless you sort by a column" not in html
 
 
 def test_the_queue_predicate_reads_a_changelists_filter_params():

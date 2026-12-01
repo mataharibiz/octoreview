@@ -255,8 +255,8 @@ UNFOLD = {
     # "Awaiting moderation" tabs, no counts (TODOS.md ADM-1). The queues are defined once in
     # octoreview/console/navigation.py (REVIEW_QUEUE, MEDIA_QUEUE); the filtered links stay
     # literal here, since importing console code into settings would load app modules before the
-    # app registry, and a test compares each with its constant. Each "All" tab names its own
-    # `active` test: Unfold's default match would also mark it on the filtered URL.
+    # app registry, and a test compares each with its constant. Every tab names its `active`
+    # test (navigation.py says why).
     "TABS": [
         {
             "models": ["reviews.review"],
@@ -271,6 +271,7 @@ UNFOLD = {
                     "link": format_lazy(
                         "{}?status__exact=pending", reverse_lazy("admin:reviews_review_changelist")
                     ),
+                    "active": "octoreview.console.navigation.review_queue_active",
                 },
             ],
         },
@@ -288,6 +289,7 @@ UNFOLD = {
                         "{}?status__exact=ready&moderation_status__exact=pending",
                         reverse_lazy("admin:media_reviewmedia_changelist"),
                     ),
+                    "active": "octoreview.console.navigation.media_queue_active",
                 },
             ],
         },

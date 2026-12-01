@@ -14,8 +14,8 @@ from urllib.parse import urlencode
 
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
-from django.contrib.admin.options import IncorrectLookupParameters
 from django.contrib.admin.views.main import ORDER_VAR, PAGE_VAR, SEARCH_VAR
+from django.core.paginator import EmptyPage, Paginator
 from django.http import HttpRequest
 from django.utils.html import format_html
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
@@ -148,6 +148,26 @@ def warn_left_the_list(request, rows) -> int:
     return missing
 
 
+class LastPagePaginator(Paginator):
+    """A page number past the end means the last page.
+
+    A list shrinks while moderators work it, so the page in the URL can pass the last page
+    between a GET and the action POST (or the redirect after it). Django answers that with the
+    bare list at `?e=1`, dropping the action without a message. The paginator caches its one
+    count, so the check and the rows it reads agree however the list moves meanwhile; a number
+    below one still raises.
+    """
+
+    def validate_number(self, number):
+        try:
+            return super().validate_number(number)
+        except EmptyPage:
+            # Only reached once `number` parsed as an integer.
+            if int(number) > self.num_pages:
+                return self.num_pages
+            raise
+
+
 class QueueChangeList(ChangeList):
     """The Reviews and Review media lists: queue-aware sort arrows, and a page that shrank.
 
@@ -161,18 +181,11 @@ class QueueChangeList(ChangeList):
         return super()._get_default_ordering()
 
     def get_results(self, request):
-        # A list shrinks while moderators work it, so the page in the URL can pass the last page
-        # between a GET and the action POST (or the redirect after it). Django answers that with
-        # the unfiltered list at `?e=1`, dropping the action without a message; show the last
-        # page instead. Any other bad page still raises.
-        try:
-            super().get_results(request)
-        except IncorrectLookupParameters:
-            paginator = self.model_admin.get_paginator(request, self.queryset, self.list_per_page)
-            if self.page_num <= paginator.num_pages:
-                raise
-            self.page_num = paginator.num_pages
-            super().get_results(request)
+        super().get_results(request)
+        # LastPagePaginator served the last page for a number past it; the page links mark the
+        # page shown. Same paginator, so the same count.
+        if self.multi_page and self.page_num > self.paginator.num_pages:
+            self.page_num = self.paginator.num_pages
 
 
 class QueueModelAdmin(ModerationModelAdmin):
@@ -184,6 +197,7 @@ class QueueModelAdmin(ModerationModelAdmin):
     """
 
     queue: dict[str, str] = {}
+    paginator = LastPagePaginator
     list_before_template = "console/queue_note.html"
     change_list_template = "console/queue_change_list.html"
     # Drops the second, whole-table COUNT(*) Django runs on every page of these lists.

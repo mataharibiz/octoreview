@@ -464,8 +464,13 @@ def test_an_action_on_a_page_the_queue_no_longer_has_still_runs(console, root_cl
     assert "Rejected 1 item(s)." in messages_of(done)
     reviews[4].refresh_from_db()
     assert reviews[4].status == ReviewStatus.REJECTED
-    last_page = root_client.get(page_three)
+    with CaptureQueriesContext(connection) as queries:
+        last_page = root_client.get(page_three)
     assert last_page.status_code == 200
+    # One count decides the page and reads its rows: a second could see a list that moved.
+    counts = [q["sql"] for q in queries if q["sql"].startswith("SELECT COUNT(*)")]
+    assert len(counts) == 1
+    assert 'FROM "reviews"' in counts[0]
     html = last_page.content.decode()
     assert f"{REVIEWS}{reviews[3].id}/change/" in html  # the last page: 3 pending, 2 a page
     assert f"{REVIEWS}{reviews[1].id}/change/" not in html

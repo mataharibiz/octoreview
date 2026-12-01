@@ -1032,8 +1032,8 @@ resource keeps the resource message.
   items, and every action skips, with a warning, selected items that left the list it was posted
   from. A list page the list no longer reaches (it shrank while a moderator worked it) shows the
   last page instead of Django's reset to the bare list, so an action posted from it still runs. A
-  queue view needs each queue filter once with the queue's value: a repeated key filters on any of
-  its values. The site admits active superusers only, and `check --deploy` warns (`octoreview.W001`)
+  queue view, and its marked tab, needs each queue filter once with the queue's value: a repeated
+  key filters on any of its values. The site admits active superusers only, and `check --deploy` warns (`octoreview.W001`)
   when it is on with DEBUG off. Its home page links to the docs pages (5.4) while they are on.
   [`operations.md`](operations.md) covers enabling it.
 

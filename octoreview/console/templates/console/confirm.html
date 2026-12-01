@@ -26,11 +26,11 @@ from, filters included.
         <p>Attachments that go public with it:</p>
         <ul>
           {% for item in row.attachments %}
-          <li>{{ item.label }}{% if item.url %} <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">view</a>{% else %}: {{ item.unavailable }}{% endif %}</li>
+          <li>{{ item.label }}{% if item.url %} <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer" class="underline">view</a>{% else %}: {{ item.unavailable }}{% endif %}</li>
           {% endfor %}
         </ul>
         {% elif "attachments" in row %}<p>No attachments.</p>{% endif %}
-        {% if row.url %}<p><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">View the file</a></p>{% elif row.unavailable %}<p>{{ row.unavailable }}</p>{% endif %}
+        {% if row.url %}<p><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer" class="underline">View the file</a></p>{% elif row.unavailable %}<p>{{ row.unavailable }}</p>{% endif %}
       </li>
       {% endfor %}
     </ul>
@@ -38,7 +38,7 @@ from, filters included.
     <input type="hidden" name="confirm" value="yes">
     <p class="mt-4">
       <button type="submit" class="bg-primary-600 text-white rounded px-3 py-2">{{ title }} {{ rows|length }} item(s)</button>
-      <a href="{{ request.get_full_path }}" class="ml-3">Cancel</a>
+      <a href="{{ request.get_full_path }}" class="ml-3 underline">Cancel</a>
     </p>
   </form>
 </div>

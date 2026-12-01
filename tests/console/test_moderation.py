@@ -259,7 +259,7 @@ def test_the_confirmation_names_tenant_application_and_returns_to_the_queue(cons
 
     assert "Only what is listed here is published." in html
     assert "tenant tenant-x, application app-x" in html
-    assert f'<a href="{REVIEWS}?status__exact=pending" class="ml-3">Cancel</a>' in html
+    assert f'<a href="{REVIEWS}?status__exact=pending" class="ml-3 underline">Cancel</a>' in html
 
 
 def test_the_approve_confirmation_names_the_review_status_and_tenant(console, root_client):

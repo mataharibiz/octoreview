@@ -675,7 +675,16 @@ def test_the_media_queue_note(console, root_client):
 # Display controls hide no waiting item, and a search of only spaces matches every row.
 @pytest.mark.parametrize(
     "display",
-    [{}, {"all": ""}, {"_facets": "True"}, {"o": "-3"}, {"p": "1"}, {"q": "   "}, {"q": '""'}],
+    [
+        {},
+        {"all": ""},
+        {"_facets": "True"},
+        {"o": "-3"},
+        {"p": "1"},
+        {"q": "   "},
+        {"q": '""'},
+        {"q": "\x00"},  # Django's search form refuses it, so nothing is searched
+    ],
 )
 def test_an_empty_queue_says_nothing_is_waiting(console, root_client, tab, display):
     html = get(root_client, tab, **display)

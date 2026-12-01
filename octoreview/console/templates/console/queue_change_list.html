@@ -11,7 +11,7 @@ and resetting would leave the queue. Every other case renders unfold's own block
         <div class="border border-base-300 border-dashed flex h-24 items-center justify-center mb-8 rounded-full w-24 dark:border-base-700">
             <span class="material-symbols-outlined text-base-500 text-5xl! dark:text-base-400" aria-hidden="true">inbox</span>
         </div>
-        {% if queue_narrowed %}
+        {% if cl.queue_narrowed %}
         <h2 class="font-semibold mb-1 text-xl text-font-important-light tracking-tight dark:text-font-important-dark">No waiting item matches the search or filters.</h2>
         <p class="text-center"><a href="{{ queue_url }}" class="underline">Show the whole queue</a></p>
         {% else %}

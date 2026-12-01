@@ -269,7 +269,7 @@ def test_the_approve_confirmation_names_the_review_status_and_tenant(console, ro
 
     html = act(root_client, MEDIA, "approve_selected", media.id).content.decode()
 
-    assert "review: Lovely (hidden)" in html
+    assert f"review {media.review_id}: Lovely (hidden)" in html
     assert "tenant tenant-a, application app-1" in html
     assert "No stored file for this item." in html  # the row has no storage key
 
@@ -375,6 +375,16 @@ def test_more_than_100_items_are_refused(console, root_client, path, action, ver
         assert refusal in messages_of(response)
     assert not Review.objects.filter(status=ReviewStatus.PUBLISHED).exclude(pk=review.pk)
     assert not ReviewMedia.objects.filter(moderation_status=ModerationStatus.APPROVED)
+
+
+def test_the_approve_confirmation_tells_untitled_reviews_apart(console, root_client):
+    first = make_media(make_review(title=None, status=ReviewStatus.PUBLISHED))
+    second = make_media(make_review(title=None, status=ReviewStatus.PUBLISHED, author_id="u2"))
+
+    html = act(root_client, MEDIA, "approve_selected", first.id, second.id).content.decode()
+
+    for media in (first, second):
+        assert f"review {media.review_id}: (no title) (published)" in html
 
 
 # --- rows that left the list ------------------------------------------------------------------

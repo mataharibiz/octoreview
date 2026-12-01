@@ -443,10 +443,11 @@ class ReviewMediaAdmin(QueueModelAdmin):
                     {
                         "id": media.id,
                         "label": f"{media.kind} {media.content_type}, {media.size_bytes} bytes",
-                        # The review's status: approving media on a hidden or removed review
-                        # does not make it public.
+                        # The review's full id tells apart reviews with no or equal titles, and
+                        # the Reviews list finds it. Its status: approving media on a hidden or
+                        # removed review does not make it public.
                         "details": [
-                            f"review: {review.title or '(no title)'} ({review.status})",
+                            f"review {review.id}: {review.title or '(no title)'} ({review.status})",
                             f"tenant {media.tenant_id}, application {media.application_id}",
                         ],
                         **previews.link(media),

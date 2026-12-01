@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
-from django.contrib.admin.views.main import IGNORED_PARAMS, PAGE_VAR, SEARCH_VAR
+from django.contrib.admin.views.main import IGNORED_PARAMS, PAGE_VAR
 from django.core.paginator import EmptyPage, Paginator
 from django.http import HttpRequest
 from django.utils.html import format_html
@@ -194,6 +194,16 @@ class QueueChangeList(ChangeList):
             # the count, and the "All" tab opens the unfiltered list.
             self.full_result_count = self.result_count
 
+    @property
+    def queue_narrowed(self) -> bool:
+        """On the queue view: a search or a filter beyond the queue's own hides waiting items.
+
+        Reads `query`, the search Django validated: one its form rejects (a null character, say)
+        searches nothing.
+        """
+
+        return narrows_queue(self.model_admin.queue, self.params, self.query)
+
 
 class QueueModelAdmin(ModerationModelAdmin):
     """A moderation list with an "Awaiting moderation" tab, filtered by `queue`.
@@ -223,24 +233,19 @@ class QueueModelAdmin(ModerationModelAdmin):
         context = {"queue_view": on_queue}
         if on_queue:
             context["queue_url"] = f"{request.path}?{urlencode(self.queue)}"
-            context["queue_narrowed"] = narrows_queue(self.queue, request.GET)
         return super().changelist_view(request, {**context, **(extra_context or {})})
 
 
-def narrows_queue(queue: dict[str, str], params) -> bool:
-    """A search, or a filter beyond the queue's own, hides some waiting items.
+def narrows_queue(queue: dict[str, str], params, query: str) -> bool:
+    """A search term, or a filter beyond the queue's own, hides some waiting items.
 
-    Django's display controls (sort, page, show all, facets, popup) hide nothing, and neither
-    does a search without a term.
+    `params` are the list's query parameters and `query` its validated search. Django's display
+    controls (sort, page, show all, facets, popup; the search itself is `query`) hide nothing.
     """
 
-    for key, value in params.items():
-        if key == SEARCH_VAR:
-            if has_search_term(value):
-                return True
-        elif key not in queue and key not in IGNORED_PARAMS and key != PAGE_VAR:
-            return True
-    return False
+    if has_search_term(query):
+        return True
+    return any(key not in queue and key not in IGNORED_PARAMS and key != PAGE_VAR for key in params)
 
 
 def has_search_term(search: str) -> bool:

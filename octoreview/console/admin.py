@@ -10,20 +10,30 @@ confirmation page that shows the content and carries the review's `version` and
 
 from __future__ import annotations
 
+import logging
+
 from django.contrib import admin
+from django.db.models import Prefetch
 from django.template.response import TemplateResponse
 from django.utils import timezone
 
 from octoreview.audit.models import AuditLog
-from octoreview.console.base import QueueModelAdmin, ReadOnlyModelAdmin, pretty_json
+from octoreview.console.base import (
+    QueueModelAdmin,
+    ReadOnlyModelAdmin,
+    pretty_json,
+    refuse_large_selection,
+    warn_left_the_list,
+)
 from octoreview.console.navigation import MEDIA_QUEUE, REVIEW_QUEUE
 from octoreview.entities.models import ApplicationSettings, Entity
 from octoreview.events.models import OutboxEvent
 from octoreview.lifecycle import transitions
 from octoreview.lifecycle.media import moderate_media
 from octoreview.lifecycle.services import transition_review
+from octoreview.media import files
 from octoreview.media import selectors as media_selectors
-from octoreview.media.models import MediaStatus, ReviewMedia
+from octoreview.media.models import VISIBLE_MODERATION, MediaStatus, ReviewMedia
 from octoreview.reviews.models import Review, ReviewRevision
 from octoreview.service_auth.models import ServiceClient, ServiceClientGrant
 
@@ -162,6 +172,66 @@ def confirm_page(modeladmin, request, queryset, *, action: str, title: str, rows
     )
 
 
+logger = logging.getLogger("octoreview.console")
+
+
+class Previews:
+    """The moderator's file links for one confirmation page, and the line shown instead of a
+    link that could not be signed."""
+
+    def __init__(self, request):
+        self.request = request
+        self.now = timezone.now()
+        self.failed: list[tuple[str, str]] = []
+
+    def link(self, media: ReviewMedia) -> dict:
+        """`{"url": <link>}`, or `{"url": None, "unavailable": <the line shown instead>}`."""
+
+        result = media_selectors.media_url(
+            media, media_selectors.MODERATOR, now=self.now, cause=True
+        )
+        if result.get("url"):
+            return {"url": result["url"]}
+        if result.get("url_unavailable") != "signing":
+            return {"url": None, "unavailable": "No stored file for this item."}
+        cause = result.get("cause", "unknown")
+        self.failed.append((str(media.id), cause))
+        # The class name only, never the exception's message, which can name a bucket or key.
+        return {
+            "url": None,
+            "unavailable": (
+                f"Preview unavailable: the {files.backend_name()} storage backend could not "
+                f"sign a link to this file ({cause}; request {self.request_id}). Cancel and try "
+                "once more; if it fails again, the storage backend needs attention "
+                "(docs/operations.md, “Preview unavailable”). Approving now approves this file "
+                "unseen."
+            ),
+        }
+
+    @property
+    def request_id(self) -> str | None:
+        return getattr(self.request, "request_id", None)
+
+    def log(self) -> None:
+        """One warning per page render with any signing failure (read-path signing is not
+        otherwise logged); ids, backend and causes only, no URL, storage key or credential."""
+
+        if not self.failed:
+            return
+        logger.warning(
+            "console_preview_unsigned",
+            extra={
+                "request_id": self.request_id,
+                "event": {
+                    "failed": len(self.failed),
+                    "backend": files.backend_name(),
+                    "causes": sorted({cause for _, cause in self.failed}),
+                    "media_ids": [media_id for media_id, _ in self.failed[:5]],
+                },
+            },
+        )
+
+
 def versions_from(request, review_id) -> tuple[int | None, int | None]:
     """The review versions the confirmation page showed; None (refused) when absent."""
 
@@ -202,34 +272,51 @@ class ReviewAdmin(QueueModelAdmin):
 
     @admin.action(description="Publish selected reviews (after confirming their content)")
     def publish_selected(self, request, queryset):
+        if refuse_large_selection(request, queryset, "publish"):
+            return None
         if request.POST.get("confirm") != "yes":
-            now = timezone.now()
+            # Publishing makes the review's ready attachments in a visible moderation state
+            # public too (media uploaded while it was pending carry `none`), so the moderator
+            # sees each one here, not only a count. One query for the whole selection.
+            reviews = list(
+                queryset.prefetch_related(
+                    Prefetch(
+                        "media",
+                        queryset=ReviewMedia.objects.filter(
+                            status=MediaStatus.READY, moderation_status__in=VISIBLE_MODERATION
+                        ).order_by("position", "created_at", "id"),
+                        to_attr="public_media",
+                    )
+                )
+            )
+            warn_left_the_list(request, reviews)
+            if not reviews:
+                return None
+            previews = Previews(request)
             rows = []
-            for review in queryset:
-                # Publishing makes the review's ready attachments public too (media uploaded
-                # while it was pending carry moderation status `none`), so the moderator sees
-                # each one here, not only a count.
+            for review in reviews:
                 attachments = [
                     {
                         "label": f"{media.kind} {media.content_type}, {media.size_bytes} bytes",
-                        "url": media_selectors.media_url(
-                            media, media_selectors.MODERATOR, now=now
-                        ).get("url"),
+                        **previews.link(media),
                     }
-                    for media in review.media.filter(status=MediaStatus.READY).order_by(
-                        "position", "created_at", "id"
-                    )
+                    for media in review.public_media
                 ]
                 rows.append(
                     {
                         "id": review.id,
                         "label": f"{'★' * review.rating} {review.title or '(no title)'}",
-                        "details": [review.body or "(no body)", f"status {review.status}"],
+                        "details": [
+                            review.body or "(no body)",
+                            f"status {review.status}",
+                            f"tenant {review.tenant_id}, application {review.application_id}",
+                        ],
                         "attachments": attachments,
                         "version": review.version,
                         "media_version": review.media_version,
                     }
                 )
+            previews.log()
             return confirm_page(
                 self, request, queryset, action="publish_selected", title="Publish", rows=rows
             )
@@ -314,24 +401,35 @@ class ReviewMediaAdmin(QueueModelAdmin):
 
     @admin.action(description="Approve selected media (after viewing them)")
     def approve_selected(self, request, queryset):
+        if refuse_large_selection(request, queryset, "approve"):
+            return None
         queryset = queryset.select_related("review")
         if request.POST.get("confirm") != "yes":
-            now = timezone.now()
+            items = list(queryset)
+            warn_left_the_list(request, items)
+            if not items:
+                return None
+            previews = Previews(request)
             rows = []
-            for media in queryset:
+            for media in items:
                 review = media.review
-                url = media_selectors.media_url(media, media_selectors.MODERATOR, now=now)
                 rows.append(
                     {
                         "id": media.id,
                         "label": f"{media.kind} {media.content_type}, {media.size_bytes} bytes",
-                        "details": [f"review: {review.title or review.id}"],
-                        "url": url.get("url"),
+                        # The review's status: approving media on a hidden or removed review
+                        # does not make it public.
+                        "details": [
+                            f"review: {review.title or '(no title)'} ({review.status})",
+                            f"tenant {media.tenant_id}, application {media.application_id}",
+                        ],
+                        **previews.link(media),
                         # The guard is on the review: approving shows media publicly.
                         "version": review.version,
                         "media_version": review.media_version,
                     }
                 )
+            previews.log()
             return confirm_page(
                 self, request, queryset, action="approve_selected", title="Approve", rows=rows
             )

@@ -1,14 +1,16 @@
 {% extends "admin/base_site.html" %}
 {% comment %}
-The moderation confirmation step (octoreview/console/admin.py). It shows the content that will
+The moderation confirmation step (octoreview/console/admin.py). It lists the content that will
 go public and posts back the review versions it showed, so the lifecycle's version guard
-refuses anything that changed after this page rendered.
+refuses anything that changed after this page rendered. A file whose link could not be signed
+gets a line instead of a link (Previews.link). Cancel returns to the list URL the action posted
+from, filters included.
 {% endcomment %}
 
 {% block content %}
 <div class="flex flex-col gap-4">
   <h1 class="font-semibold text-lg">{{ title }}: check the content below</h1>
-  <p>Only what is shown here is published. If a review changes before you confirm, it is refused
+  <p>Only what is listed here is published. If a review changes before you confirm, it is refused
     and you reload it.</p>
   <form method="post">
     {% csrf_token %}
@@ -24,11 +26,11 @@ refuses anything that changed after this page rendered.
         <p>Attachments that go public with it:</p>
         <ul>
           {% for item in row.attachments %}
-          <li>{{ item.label }}{% if item.url %} <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">view</a>{% endif %}</li>
+          <li>{{ item.label }}{% if item.url %} <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">view</a>{% else %}: {{ item.unavailable }}{% endif %}</li>
           {% endfor %}
         </ul>
         {% elif "attachments" in row %}<p>No attachments.</p>{% endif %}
-        {% if row.url %}<p><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">View the file</a></p>{% endif %}
+        {% if row.url %}<p><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">View the file</a></p>{% elif row.unavailable %}<p>{{ row.unavailable }}</p>{% endif %}
       </li>
       {% endfor %}
     </ul>
@@ -36,7 +38,7 @@ refuses anything that changed after this page rendered.
     <input type="hidden" name="confirm" value="yes">
     <p class="mt-4">
       <button type="submit" class="bg-primary-600 text-white rounded px-3 py-2">{{ title }} {{ rows|length }} item(s)</button>
-      <a href="." class="ml-3">Cancel</a>
+      <a href="{{ request.get_full_path }}" class="ml-3">Cancel</a>
     </p>
   </form>
 </div>

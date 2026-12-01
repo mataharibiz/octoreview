@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from django.contrib import admin, messages
+from django.contrib.admin import helpers
 from django.contrib.admin.views.main import ORDER_VAR, PAGE_VAR, SEARCH_VAR
 from django.http import HttpRequest
 from django.utils.html import format_html
@@ -74,11 +75,14 @@ class ModerationModelAdmin(ReadOnlyModelAdmin):
 
     @staticmethod
     def run_each(request, rows, write, done: str) -> None:
-        """Apply `write(row, ctx)` per row under one operation id; report successes and refusals."""
+        """Apply `write(row, ctx)` per row under one operation id; report successes, refusals and
+        selected rows that are no longer in the list."""
 
         ctx = admin_audit_context(request)
         succeeded = 0
+        ran = []
         for row in rows:
+            ran.append(row)
             try:
                 write(row, ctx)
             except DomainError as exc:
@@ -87,6 +91,53 @@ class ModerationModelAdmin(ReadOnlyModelAdmin):
                 succeeded += 1
         if succeeded:
             messages.success(request, f"{done} {succeeded} item(s).")
+        warn_left_the_list(request, ran)
+
+
+# The console's page size, and the most one confirmation page lists: each row posts three
+# fields, and Django refuses a form over DATA_UPLOAD_MAX_NUMBER_FIELDS (1,000).
+MAX_CONFIRMED_ITEMS = 100
+
+
+def refuse_large_selection(request, queryset, verb: str) -> bool:
+    """True (and an error message) when the selection is over the confirmation limit."""
+
+    count = queryset.count()
+    if count <= MAX_CONFIRMED_ITEMS:
+        return False
+    messages.error(
+        request,
+        f"Select at most {MAX_CONFIRMED_ITEMS} items to {verb} at once; "
+        f"this selection has {count}.",
+    )
+    return True
+
+
+def left_the_list(request, rows) -> int:
+    """How many posted ids the list no longer holds.
+
+    Django rebuilds the list's filtered queryset on every action POST and keeps only the posted
+    ids still in it, so an item another moderator decided, or one that changed so the filter no
+    longer matches, drops out silently. With `select_across=1` the posted ids are only the
+    visible page, so nothing is compared.
+    """
+
+    if request.POST.get("select_across") == "1":
+        return 0
+    posted = set(request.POST.getlist(helpers.ACTION_CHECKBOX_NAME))
+    return len(posted - {str(row.pk) for row in rows})
+
+
+def warn_left_the_list(request, rows) -> int:
+    missing = left_the_list(request, rows)
+    if missing:
+        messages.warning(
+            request,
+            f"{missing} selected item(s) are no longer in this list: someone else decided them, "
+            "or they changed so the list's filter no longer matches. Nothing was done to them; "
+            "reload the list to see where they are.",
+        )
+    return missing
 
 
 class QueueChangeList(ChangeList):

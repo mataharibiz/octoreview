@@ -99,18 +99,25 @@ class ModerationModelAdmin(ReadOnlyModelAdmin):
 MAX_CONFIRMED_ITEMS = 100
 
 
-def refuse_large_selection(request, queryset, verb: str) -> bool:
-    """True (and an error message) when the selection is over the confirmation limit."""
+def bounded_selection(request, queryset, verb: str) -> list | None:
+    """The selected rows, or None (and an error message) over the confirmation limit.
 
-    count = queryset.count()
-    if count <= MAX_CONFIRMED_ITEMS:
-        return False
+    One read of at most one row past the limit, and the caller lists and acts on exactly those
+    rows: with a separate count, rows matching a select-across could arrive between the count
+    and the read, and the page would list more than the limit.
+    """
+
+    rows = list(queryset[: MAX_CONFIRMED_ITEMS + 1])
+    if len(rows) <= MAX_CONFIRMED_ITEMS:
+        return rows
+    # The count only words the message; the refusal rests on the read above.
+    count = max(queryset.count(), len(rows))
     messages.error(
         request,
         f"Select at most {MAX_CONFIRMED_ITEMS} items to {verb} at once; "
         f"this selection has {count}.",
     )
-    return True
+    return None
 
 
 def left_the_list(request, rows) -> int:

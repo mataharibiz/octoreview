@@ -13,7 +13,8 @@ from __future__ import annotations
 import logging
 
 from django.contrib import admin
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Value, prefetch_related_objects
+from django.db.models.functions import Coalesce, NullIf
 from django.template.response import TemplateResponse
 from django.utils import timezone
 
@@ -21,12 +22,12 @@ from octoreview.audit.models import AuditLog
 from octoreview.console.base import (
     QueueModelAdmin,
     ReadOnlyModelAdmin,
+    bounded_selection,
     pretty_json,
-    refuse_large_selection,
     warn_left_the_list,
 )
 from octoreview.console.navigation import MEDIA_QUEUE, REVIEW_QUEUE
-from octoreview.entities.models import ApplicationSettings, Entity
+from octoreview.entities.models import ApplicationSettings, Entity, ModerationMode
 from octoreview.events.models import OutboxEvent
 from octoreview.lifecycle import transitions
 from octoreview.lifecycle.media import moderate_media
@@ -130,7 +131,12 @@ class ApplicationSettingsAdmin(ReadOnlyModelAdmin):
     search_fields = ("tenant_id", "application_id")
     ordering = ("tenant_id", "application_id")
 
-    @admin.display(description="Moderation mode", ordering="moderation_mode")
+    # Sorts by the mode that applies, the value shown: a null or empty mode sorts with an
+    # explicit auto_publish (ApplicationSettings.effective_moderation_mode).
+    @admin.display(
+        description="Moderation mode",
+        ordering=Coalesce(NullIf("moderation_mode", Value("")), Value(ModerationMode.AUTO_PUBLISH)),
+    )
     def moderation_mode_in_effect(self, obj) -> str:
         # Null inherits the server default, so it reads as the mode that applies, not "-".
         return obj.effective_moderation_mode
@@ -272,22 +278,22 @@ class ReviewAdmin(QueueModelAdmin):
 
     @admin.action(description="Publish selected reviews (after confirming their content)")
     def publish_selected(self, request, queryset):
-        if refuse_large_selection(request, queryset, "publish"):
+        reviews = bounded_selection(request, queryset, "publish")
+        if reviews is None:
             return None
         if request.POST.get("confirm") != "yes":
             # Publishing makes the review's ready attachments in a visible moderation state
             # public too (media uploaded while it was pending carry `none`), so the moderator
             # sees each one here, not only a count. One query for the whole selection.
-            reviews = list(
-                queryset.prefetch_related(
-                    Prefetch(
-                        "media",
-                        queryset=ReviewMedia.objects.filter(
-                            status=MediaStatus.READY, moderation_status__in=VISIBLE_MODERATION
-                        ).order_by("position", "created_at", "id"),
-                        to_attr="public_media",
-                    )
-                )
+            prefetch_related_objects(
+                reviews,
+                Prefetch(
+                    "media",
+                    queryset=ReviewMedia.objects.filter(
+                        status=MediaStatus.READY, moderation_status__in=VISIBLE_MODERATION
+                    ).order_by("position", "created_at", "id"),
+                    to_attr="public_media",
+                ),
             )
             warn_left_the_list(request, reviews)
             if not reviews:
@@ -332,7 +338,7 @@ class ReviewAdmin(QueueModelAdmin):
                 expected_media_version=expected_media_version,
             )
 
-        self.run_each(request, queryset, publish, "Published")
+        self.run_each(request, reviews, publish, "Published")
         return None
 
     @admin.action(description="Reject selected reviews")
@@ -359,9 +365,11 @@ class ReviewRevisionAdmin(ReadOnlyModelAdmin):
         "base_version",
         "created_at",
         "review_uuid",
+        "revision_uuid",
         "review__tenant_id",
         "review__application_id",
-        "namespace",
+        "namespace_type",
+        "namespace_id",
     )
     list_select_related = ("review",)
     ordering = ("-created_at", "-id")
@@ -371,12 +379,21 @@ class ReviewRevisionAdmin(ReadOnlyModelAdmin):
     def review_uuid(self, obj) -> str:
         return str(obj.review_id)
 
-    @admin.display(description="Namespace")
-    def namespace(self, obj) -> str:
-        review = obj.review
-        if review.namespace_type is None:
-            return "global"
-        return f"{review.namespace_type}/{review.namespace_id}"
+    # The API decides the revision the operator saw: a newer edit has a new id and is refused
+    # with revision_superseded (docs/spec.md 4.4).
+    @admin.display(description="Revision id", ordering="id")
+    def revision_uuid(self, obj) -> str:
+        return str(obj.id)
+
+    # Two columns, not "type/id": either part may contain "/" (core.namespaces), and each is
+    # one header. "global" is a reserved type, so it cannot be mistaken for a real one.
+    @admin.display(description="Namespace type", ordering="review__namespace_type")
+    def namespace_type(self, obj) -> str:
+        return obj.review.namespace_type or "global"
+
+    @admin.display(description="Namespace id", ordering="review__namespace_id")
+    def namespace_id(self, obj) -> str | None:
+        return obj.review.namespace_id
 
 
 @admin.register(ReviewMedia)
@@ -401,11 +418,10 @@ class ReviewMediaAdmin(QueueModelAdmin):
 
     @admin.action(description="Approve selected media (after viewing them)")
     def approve_selected(self, request, queryset):
-        if refuse_large_selection(request, queryset, "approve"):
+        items = bounded_selection(request, queryset.select_related("review"), "approve")
+        if items is None:
             return None
-        queryset = queryset.select_related("review")
         if request.POST.get("confirm") != "yes":
-            items = list(queryset)
             warn_left_the_list(request, items)
             if not items:
                 return None
@@ -453,7 +469,7 @@ class ReviewMediaAdmin(QueueModelAdmin):
             )
             chained[media.review_id] = (expected[0], expected[1] + 1)
 
-        self.run_each(request, queryset, approve, "Approved")
+        self.run_each(request, items, approve, "Approved")
         return None
 
     @admin.action(description="Reject selected media")

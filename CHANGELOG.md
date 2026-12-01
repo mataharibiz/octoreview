@@ -29,8 +29,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   confirmations name each row's tenant and application and say when a file's link could not be
   signed (logged once per page as `console_preview_unsigned`); a confirmation takes at most 100
   items, and every action warns about selected items that left the list instead of acting on
-  them. Review revisions says how to decide a revision through the API and shows the review id,
-  tenant, application and namespace; Application settings shows the moderation mode.
+  them. Review revisions says how to decide a revision through the API and shows the review and
+  revision ids, tenant, application, namespace type and namespace id; Application settings shows
+  and sorts by the moderation mode in effect.
   `docs/operations.md` gains recipes to fill a local moderation queue and to decide a revision.
   Upgrading: the console calls the models "Review media", "Entities", "Application settings" and
   "Service clients" (two migrations change only these names, no schema); the home page's Recent

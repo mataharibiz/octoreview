@@ -684,9 +684,10 @@ def test_the_revisions_note_says_how_to_decide_through_the_api(console, root_cli
         docs_off = element(root_client.get(REVISIONS).content.decode(), "p", class_=NOTE_CLASS)
 
     for needed in (
-        "GET /api/v1/reviews/{review_id}/revision",
         "GET /api/v1/reviews/{review_id}",
         "POST /api/v1/reviews/{review_id}/revision/approve",
+        "the row's Revision id as revision_id",
+        "Namespace type and Namespace id",
         "/revision/reject",
         "reviews:read",
         "reviews:moderate",
@@ -698,6 +699,9 @@ def test_the_revisions_note_says_how_to_decide_through_the_api(console, root_cli
         "Deciding a review revision",
     ):
         assert needed in text(note), needed
+    # The calls send the revision on screen; fetching the current one could approve a newer
+    # edit nobody checked.
+    assert "/revision returns" not in text(note)
     assert hrefs(note) == ["/api/docs/redoc/"]
     assert hrefs(docs_off) == []
     assert text(docs_off).startswith("Each row is a pending edit")
@@ -708,22 +712,44 @@ def test_the_revisions_list_shows_what_the_api_calls_need(console, root_client):
     scoped = make_review(
         author_id="u2", namespace_type="merchant", namespace_id="m-9", external_id="sku-2"
     )
-    for review in (global_review, scoped):
+    revisions = [
         ReviewRevision.objects.create(review=review, rating=3, title="Edit", base_version=1)
+        for review in (global_review, scoped)
+    ]
 
-    table = element(root_client.get(REVISIONS).content.decode(), "table", id="result_list")
+    page = root_client.get(REVISIONS).content.decode()
+    table = element(page, "table", id="result_list")
 
     for value in (
         str(global_review.id),
         str(scoped.id),
+        *(str(revision.id) for revision in revisions),
         "tenant-g",
         "app-g",
         "global",
-        "merchant/m-9",
+        "merchant",
+        "m-9",
     ):
         assert value in table, value
-    assert "Review id" in element(root_client.get(REVISIONS).content.decode(), "thead")
+    for header in ("Review id", "Revision id", "Namespace type", "Namespace id"):
+        assert header in element(page, "thead"), header
     call_command("check")  # related lookups pass admin.E108
+
+
+def test_the_revisions_list_keeps_namespace_parts_apart():
+    # Either part may contain "/", so "a/b" + "c" and "a" + "b/c" must not read alike.
+    revisions_admin = admin.site._registry[ReviewRevision]
+    first = ReviewRevision(review=Review(namespace_type="a/b", namespace_id="c"))
+    second = ReviewRevision(review=Review(namespace_type="a", namespace_id="b/c"))
+
+    assert [revisions_admin.namespace_type(first), revisions_admin.namespace_id(first)] == [
+        "a/b",
+        "c",
+    ]
+    assert [revisions_admin.namespace_type(second), revisions_admin.namespace_id(second)] == [
+        "a",
+        "b/c",
+    ]
 
 
 def test_appended_columns_keep_the_released_sort_indexes():
@@ -764,3 +790,24 @@ def test_application_settings_show_the_mode_in_effect(console, root_client):
     assert row_order(ascending, "app-null", "app-pre") != row_order(
         descending, "app-null", "app-pre"
     )
+
+
+def test_the_moderation_mode_sorts_by_the_mode_in_effect(console, root_client):
+    # Null and empty read as auto_publish, so they sort with it, on PostgreSQL (nulls last) too.
+    for application, mode in (
+        ("app-null", None),
+        ("app-empty", ""),
+        ("app-pre", "pre_moderation"),
+        ("app-auto", "auto_publish"),
+    ):
+        ApplicationSettings.objects.create(
+            tenant_id="t", application_id=application, moderation_mode=mode
+        )
+    path = "/admin/entities/applicationsettings/"
+    names = ("app-null", "app-empty", "app-pre", "app-auto")
+
+    ascending = row_order(root_client.get(path, {"o": "2"}).content.decode(), *names)
+    descending = row_order(root_client.get(path, {"o": "-2"}).content.decode(), *names)
+
+    assert ascending[-1] == "app-pre"
+    assert descending[0] == "app-pre"

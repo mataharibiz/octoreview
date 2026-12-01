@@ -200,10 +200,18 @@ for id in $(cat queue-reviews.txt); do
     python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["status"])')
   [ "$status" = published ] && review=$id
 done
-printf '\x89PNG\r\n\x1a\n' > queue-photo.png && head -c 56 /dev/zero >> queue-photo.png
+python3 - <<'PY'
+import struct, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+png += chunk(b"IDAT", zlib.compress(b"\x00\xff\x99\x00")) + chunk(b"IEND", b"")
+open("queue-photo.png", "wb").write(png)
+PY
+size=$(wc -c < queue-photo.png | tr -d ' ')
 curl -sSf "${auth[@]}" -H 'Content-Type: application/json' \
   "$api/reviews/$review/media?application_id=$app" \
-  -d '{"kind": "image", "content_type": "image/png", "size_bytes": 64}' > queue-intent.json
+  -d "{\"kind\": \"image\", \"content_type\": \"image/png\", \"size_bytes\": $size}" > queue-intent.json
 media=$(python3 -c 'import json; print(json.load(open("queue-intent.json"))["data"]["media"]["id"])')
 python3 -c 'import json; u = json.load(open("queue-intent.json"))["data"]["upload"]
 print(u["url"]); [print(f"{k}: {v}") for k, v in u["headers"].items()]' > queue-upload.txt
@@ -229,19 +237,20 @@ curl -sSf -X PUT -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
 
 ### Deciding a review revision
 
-Review revisions lists pending edits to published reviews; the console cannot decide them. Use a
-key with `reviews:read` and `reviews:moderate` (the demo key has both), the row's "Review id",
-and the row's tenant and application. For a row whose Namespace is not "global", also send
-`X-Namespace-Type` and `X-Namespace-ID` (the two parts of `<type>/<id>`) on every call:
+Review revisions lists pending edits to published reviews; the console cannot decide them. Check
+the edit on its row (open it for the body), then use a key with `reviews:read` and
+`reviews:moderate` (the demo key has both), the row's "Review id" and "Revision id", and the
+row's tenant and application. For a row whose Namespace type is not "global", also send its
+Namespace type and Namespace id as `X-Namespace-Type` and `X-Namespace-ID` on every call.
+Replace `ROW_REVIEW_ID` and `ROW_REVISION_ID` with the row's values:
 
 ```sh
 . ./.octoreview-dev.env
 auth=(-H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
 api=$OCTOREVIEW_BASE_URL/api/v1
 app=$OCTOREVIEW_APPLICATION_ID
-review=<the row's Review id>
-revision=$(curl -sSf "${auth[@]}" "$api/reviews/$review/revision?application_id=$app" |
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["id"])')
+review=ROW_REVIEW_ID
+revision=ROW_REVISION_ID
 read -r version media_version < <(curl -sSf "${auth[@]}" "$api/reviews/$review?application_id=$app" |
   python3 -c 'import json, sys; d = json.load(sys.stdin)["data"]; print(d["version"], d["media_version"])')
 curl -sS "${auth[@]}" -H 'Content-Type: application/json' \
@@ -256,8 +265,8 @@ A 409 names what moved:
 
 - `review_changed`: the review's `version` or `media_version` moved. Read the review again and
   retry once.
-- `revision_superseded`: a newer edit replaced this revision. Read the revision again and decide
-  that one.
+- `revision_superseded`: a newer edit replaced the one you checked. Reload Review revisions,
+  check the new row, and decide that one.
 - `revision_stale`: the review moved past the revision's base, so approving cannot succeed.
   Reject it.
 

@@ -1,0 +1,326 @@
+"""The curl scripts report a failed step with its own response, never another step's (#75).
+
+`scripts/quickstart.sh` and `scripts/smoke-upload.sh` run as subprocesses against a fake API on
+127.0.0.1 that answers the contract fields they read. Each response carries its own request id,
+and the bodies that hold a signed URL (complete, the review) hold a media token and a signature
+that must never reach the output (docs/operations.md, "Token paths in logs").
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+pytestmark = pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in ("bash", "curl", "python3")),
+    reason="needs bash, curl and python3",
+)
+
+REVIEW, ENTITY, MEDIA = "rev-1", "ent-1", "med-1"
+UPLOAD_TOKEN = "upload-token-secret"
+MEDIA_TOKEN = "media-token-secret"
+SIGNATURE = "f00dfacesignature"
+SECRETS = (UPLOAD_TOKEN, MEDIA_TOKEN, SIGNATURE, "/media-files/", "X-Amz-")
+
+
+def envelope(code: str, message: str, request_id: str) -> bytes:
+    error = {"code": code, "message": message, "details": {}, "request_id": request_id}
+    return json.dumps({"error": error}).encode()
+
+
+def s3_error(code: str, message: str) -> bytes:
+    # S3-compatible stores echo the request in their errors, the signature included.
+    return (
+        f"<?xml version='1.0'?><Error><Code>{code}</Code><Message>{message}</Message>"
+        f"<SignatureProvided>{SIGNATURE}</SignatureProvided>"
+        f"<StringToSign>X-Amz-Signature={SIGNATURE}</StringToSign></Error>"
+    ).encode()
+
+
+class FakeApi:
+    """The octoreview endpoints the scripts call, with one route's answer replaceable.
+
+    `answers[route]` is `(status, headers, body)`, or "drop" to close the connection without a
+    reply. Routes: health, create_review, create_upload, upload_put, complete, rating, review,
+    photo, delete.
+    """
+
+    def __init__(self, presigned: bool = False, photo_base: str | None = None):
+        self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
+        self.uploaded = b""
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                api.handle(self)
+
+            do_POST = do_PUT = do_DELETE = do_GET
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        photo_base = photo_base or self.base
+        if presigned:
+            self.photo_path = "/bucket/photo.png"
+            self.photo_url = (
+                f"{photo_base}{self.photo_path}"
+                f"?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={SIGNATURE}"
+            )
+        else:
+            self.photo_path = f"/api/v1/media-files/{MEDIA_TOKEN}"
+            self.photo_url = f"{photo_base}{self.photo_path}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def route(self, method: str, path: str) -> str:
+        v1 = "/api/v1"
+        routes = {
+            ("GET", f"{v1}/health/ready"): "health",
+            ("POST", f"{v1}/reviews"): "create_review",
+            ("POST", f"{v1}/reviews/{REVIEW}/media"): "create_upload",
+            ("PUT", f"{v1}/media-uploads/{UPLOAD_TOKEN}"): "upload_put",
+            ("POST", f"{v1}/reviews/{REVIEW}/media/{MEDIA}/complete"): "complete",
+            ("GET", f"{v1}/entities/{ENTITY}/rating"): "rating",
+            ("GET", f"{v1}/reviews/{REVIEW}"): "review",
+            ("GET", self.photo_path): "photo",
+        }
+        return "delete" if method == "DELETE" else routes[(method, path)]
+
+    def default(self, route: str) -> tuple[int, dict[str, str], bytes]:
+        def data(payload: dict, status: int = 200) -> tuple[int, dict[str, str], bytes]:
+            headers = {"Content-Type": "application/json"}
+            return status, headers, json.dumps({"data": payload}).encode()
+
+        upload = {
+            "url": f"{self.base}/api/v1/media-uploads/{UPLOAD_TOKEN}",
+            "headers": {"Content-Type": "image/png"},
+        }
+        media = {"id": MEDIA, "status": "ready", "url": self.photo_url}
+        return {
+            "health": lambda: data({"status": "ok"}),
+            "create_review": lambda: data({"id": REVIEW, "entity_id": ENTITY}, 201),
+            "create_upload": lambda: data({"media": {"id": MEDIA}, "upload": upload}, 201),
+            "upload_put": lambda: (204, {}, b""),
+            "complete": lambda: data(media),
+            "rating": lambda: data({"rating_average": 5.0, "rating_count": 1}),
+            "review": lambda: data({"id": REVIEW, "media": [media]}),
+            "photo": lambda: (200, {"Content-Type": "image/png"}, self.uploaded),
+            "delete": lambda: (204, {}, b""),
+        }[route]()
+
+    def handle(self, request: BaseHTTPRequestHandler) -> None:
+        length = int(request.headers.get("Content-Length") or 0)
+        body = request.rfile.read(length) if length else b""
+        route = self.route(request.command, request.path.split("?")[0])
+        if route == "upload_put":
+            self.uploaded = body
+        answer = self.answers.get(route) or self.default(route)
+        if answer == "drop":
+            request.close_connection = True
+            return
+        status, headers, payload = answer
+        request.send_response(status)
+        headers = {"X-Request-Id": f"req-{route}", "Content-Length": str(len(payload)), **headers}
+        for name, value in headers.items():
+            if value is not None:
+                request.send_header(name, value)
+        request.end_headers()
+        request.wfile.write(payload)
+
+
+@pytest.fixture
+def fake_api():
+    servers: list[FakeApi] = []
+
+    def start(**kwargs) -> FakeApi:
+        servers.append(FakeApi(**kwargs))
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.close()
+
+
+def run(script: str, api: FakeApi, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    env_file = tmp_path / "dev.env"
+    env_file.write_text(
+        f"OCTOREVIEW_BASE_URL={api.base}\nOCTOREVIEW_APPLICATION_ID=app-1\n"
+        "OCTOREVIEW_API_KEY=ork_test_key\nOCTOREVIEW_TENANT_ID=tenant-a\n"
+    )
+    return subprocess.run(
+        ["bash", str(SCRIPTS / script), str(env_file)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "NO_PROXY": "*", "no_proxy": "*"},
+        timeout=60,
+        check=False,
+    )
+
+
+def assert_no_secrets(text: str) -> None:
+    for secret in (*SECRETS, "ork_test_key"):
+        assert secret not in text, secret
+
+
+def closed_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def test_the_quickstart_runs_against_the_contract(fake_api, tmp_path):
+    api = fake_api()
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        f"review: {REVIEW}",
+        "rating: average 5.0 from 1 published review(s)",
+        f"photo: {api.photo_url}",  # handed to the reader on purpose
+    ]
+    assert api.uploaded.startswith(b"\x89PNG")
+
+
+def test_a_refused_photo_names_its_own_request_and_no_token(fake_api, tmp_path):
+    api = fake_api()
+    api.answers["photo"] = (
+        403,
+        {"Content-Type": "application/json"},
+        envelope("media_token_invalid", "This URL is not valid.", "req-photo"),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "quickstart: FAILED at photo_get (HTTP 403, request id req-photo)",
+        "  media_token_invalid: This URL is not valid.",
+    ]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_a_refused_presigned_photo_prints_the_stores_reason_only(fake_api, tmp_path):
+    api = fake_api(presigned=True)
+    api.answers["photo"] = (
+        403,
+        {"Content-Type": "application/xml", "X-Request-Id": None, "x-amz-request-id": "AMZ123"},
+        s3_error("AccessDenied", "Request has expired"),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "quickstart: FAILED at photo_get (HTTP 403, request id AMZ123)",
+        "  AccessDenied: Request has expired",
+    ]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_served_bytes_that_differ_from_the_upload_are_named(fake_api, tmp_path):
+    api = fake_api()
+    api.answers["photo"] = (200, {"Content-Type": "image/png"}, b"not the photo")
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "quickstart: FAILED at photo_get (HTTP 200, request id req-photo)",
+        "  served bytes differ from the upload",
+    ]
+
+
+def test_an_unreachable_photo_host_names_the_step(fake_api, tmp_path):
+    api = fake_api(photo_base=f"http://127.0.0.1:{closed_port()}")
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    lines = result.stderr.splitlines()
+    assert lines[0].startswith("curl: (7)")  # curl names the host and port, not the path
+    assert lines[1:] == [
+        "quickstart: FAILED at photo_get (HTTP 000, request id -)",
+        "  no response body",
+    ]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_a_refused_upload_prints_the_stores_reason_only(fake_api, tmp_path):
+    api = fake_api()
+    api.answers["upload_put"] = (
+        403,
+        {"Content-Type": "application/xml", "X-Request-Id": None, "x-amz-request-id": "AMZPUT"},
+        s3_error("SignatureDoesNotMatch", "The request signature we calculated does not match."),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "quickstart: FAILED at upload_put (HTTP 403, request id AMZPUT)",
+        "  SignatureDoesNotMatch: The request signature we calculated does not match.",
+    ]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_a_step_without_a_reply_prints_no_earlier_response(fake_api, tmp_path):
+    # `complete` answered with the signed photo URL; the next step's reply never comes.
+    api = fake_api()
+    api.answers["rating"] = "drop"
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    lines = result.stderr.splitlines()
+    assert lines[0].startswith("curl: (52)")
+    assert lines[1:] == ["quickstart: FAILED at rating (HTTP 000, request id -)"]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_a_401_still_prints_the_error_and_the_key_hint(fake_api, tmp_path):
+    api = fake_api()
+    api.answers["create_review"] = (
+        401,
+        {"Content-Type": "application/json"},
+        envelope("invalid_api_key", "The API key is not valid.", "req-create_review"),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    lines = result.stderr.splitlines()
+    assert lines[0] == (
+        "quickstart: FAILED at create_review (HTTP 401, request id req-create_review)"
+    )
+    assert '"code": "invalid_api_key"' in lines[1]
+    assert lines[2].startswith(f"quickstart: the key in {tmp_path / 'dev.env'} is not live on ")
+    assert_no_secrets(result.stderr)
+
+
+def test_the_smoke_test_prints_no_earlier_response_after_a_lost_reply(fake_api, tmp_path):
+    # `complete` answered with the signed photo URL; reading the review gets no reply.
+    api = fake_api()
+    api.answers["review"] = "drop"
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert "smoke-upload: FAILED at read_review (HTTP 000" in result.stderr
+    assert_no_secrets(result.stderr + result.stdout)

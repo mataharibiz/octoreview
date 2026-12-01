@@ -80,6 +80,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   client drops HEAD bodies itself. Headers, `Content-Length` included, are unchanged, and
   `/api/v1` GET operations still answer HEAD with 405. A ranged HEAD on a local media file also
   closes the file when the response ends, instead of at garbage collection.
+- `scripts/quickstart.sh` (`make quickstart`, the CI `compose-quickstart` check) reports a failed
+  photo fetch or upload with that response's own request id and a one-line reason (#75): the
+  error's code and message, or "served bytes differ from the upload". It printed the previous
+  step's body instead, the review with its signed media URL, and request id `-`. A step that gets
+  no reply now names itself (HTTP 000). Neither curl script prints an earlier step's response any
+  more: `scripts/smoke-upload.sh` did after a lost reply.
 
 ## [1.0.0] - 2026-11-26
 

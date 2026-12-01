@@ -33,6 +33,9 @@ api() {
   local args=(-sS -o "$work/body" -D "$work/headers" -w '%{http_code}' -X "$method"
     -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
+  # A connection error leaves curl's -o file as it was, and the last step's body can hold a signed
+  # URL (docs/operations.md, "Token paths in logs"): clear it first.
+  rm -f "$work/body" "$work/headers"
   status=$(curl "${args[@]}" "$base/api/v1$path") || status=000
   if [ "${status:0:1}" != 2 ]; then
     echo "smoke-upload: FAILED at $step (HTTP $status, request id $(request_id))" >&2

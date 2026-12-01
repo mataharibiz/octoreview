@@ -25,6 +25,8 @@ work=$(mktemp -d)
 review_id=""
 media_id=""
 
+# Every curl starts with -q (ignore ~/.curlrc, whose `verbose` would print the Authorization header)
+# and -g (no URL globbing, whose errors print the whole URL, signature included).
 request_id() { grep -i '^x-request-id:' "$work/headers" 2>/dev/null | tr -d '\r' | cut -d' ' -f2; }
 
 # api STEP METHOD PATH [JSON]: the body lands in $work/body; a non-2xx fails STEP.
@@ -36,7 +38,12 @@ api() {
   # A connection error leaves curl's -o file as it was, and the last step's body can hold a signed
   # URL (docs/operations.md, "Token paths in logs"): clear it first.
   rm -f "$work/body" "$work/headers"
-  status=$(curl "${args[@]}" "$base/api/v1$path") || status=000
+  if ! status=$(curl -q -g "${args[@]}" "$base/api/v1$path"); then
+    # The transfer failed. What curl wrote may be part of a good response that carries a signed
+    # URL, so none of it prints.
+    status=000
+    rm -f "$work/body"
+  fi
   if [ "${status:0:1}" != 2 ]; then
     echo "smoke-upload: FAILED at $step (HTTP $status, request id $(request_id))" >&2
     sed -e 's/^/  /' "$work/body" >&2 2>/dev/null || true
@@ -52,12 +59,12 @@ cleanup() {
   status=$?
   # Best effort, and quiet: the run's own verdict is what matters.
   if [ -n "$media_id" ]; then
-    curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
+    curl -q -g -sS -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
       -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id/media/$media_id?application_id=$app" || true
   fi
   if [ -n "$review_id" ]; then
-    curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
+    curl -q -g -sS -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
       -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id?application_id=$app" || true
   fi
@@ -90,7 +97,7 @@ put_args=(-sS -o "$work/body" -w '%{http_code}' -X PUT --data-binary "@$work/pho
 while IFS= read -r header; do
   if [ -n "$header" ]; then put_args+=(-H "$header"); fi
 done < <(field '"\n".join(f"{k}: {v}" for k, v in d["data"]["upload"]["headers"].items())')
-status=$(curl "${put_args[@]}" "$upload_url") || status=000
+status=$(curl -q -g "${put_args[@]}" "$upload_url") || status=000
 if [ "${status:0:1}" != 2 ]; then
   echo "smoke-upload: FAILED at upload_put (HTTP $status from the upload URL's host)" >&2
   exit 1
@@ -98,7 +105,7 @@ fi
 api complete POST "/reviews/$review_id/media/$media_id/complete?application_id=$app" '{}'
 api read_review GET "/reviews/$review_id?application_id=$app"
 url=$(field 'next(m["url"] for m in d["data"]["media"] if m["id"] == "'"$media_id"'")')
-status=$(curl -sS -o "$work/served.png" -w '%{http_code}' "$url") || status=000
+status=$(curl -q -g -sS -o "$work/served.png" -w '%{http_code}' "$url") || status=000
 if [ "$status" != 200 ] || ! cmp -s "$work/photo.png" "$work/served.png"; then
   echo "smoke-upload: FAILED at media_fetch (HTTP $status from the media URL's host)" >&2
   exit 1

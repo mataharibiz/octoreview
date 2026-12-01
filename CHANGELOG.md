@@ -85,7 +85,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error's code and message, or "served bytes differ from the upload". It printed the previous
   step's body instead, the review with its signed media URL, and request id `-`. A step that gets
   no reply now names itself (HTTP 000). Neither curl script prints an earlier step's response any
-  more: `scripts/smoke-upload.sh` did after a lost reply.
+  more, nor part of a reply cut off mid-transfer: `scripts/smoke-upload.sh` did. URLs, token paths
+  and `X-Amz-*` values a store echoes in its error are masked. Both scripts now ignore
+  `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
+  `https_proxy` instead.
 
 ## [1.0.0] - 2026-11-26
 

@@ -30,7 +30,7 @@ REVIEW, ENTITY, MEDIA = "rev-1", "ent-1", "med-1"
 UPLOAD_TOKEN = "upload-token-secret"
 MEDIA_TOKEN = "media-token-secret"
 SIGNATURE = "f00dfacesignature"
-SECRETS = (UPLOAD_TOKEN, MEDIA_TOKEN, SIGNATURE, "/media-files/", "X-Amz-")
+SECRETS = (UPLOAD_TOKEN, MEDIA_TOKEN, SIGNATURE)
 
 
 def envelope(code: str, message: str, request_id: str) -> bytes:
@@ -50,12 +50,15 @@ def s3_error(code: str, message: str) -> bytes:
 class FakeApi:
     """The octoreview endpoints the scripts call, with one route's answer replaceable.
 
-    `answers[route]` is `(status, headers, body)`, or "drop" to close the connection without a
-    reply. Routes: health, create_review, create_upload, upload_put, complete, rating, review,
-    photo, delete.
+    `answers[route]` is `(status, headers, body)`, "drop" to close the connection without a
+    reply, or "truncate" to send half of the usual 200 and close. A header named "_raw" is a list
+    of header lines sent as written. Routes: health, create_review, create_upload, upload_put,
+    complete, rating, review, photo, delete.
     """
 
-    def __init__(self, presigned: bool = False, photo_base: str | None = None):
+    def __init__(
+        self, presigned: bool = False, photo_base: str | None = None, photo_query: str = ""
+    ):
         self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
         self.uploaded = b""
         api = self
@@ -76,7 +79,7 @@ class FakeApi:
             self.photo_path = "/bucket/photo.png"
             self.photo_url = (
                 f"{photo_base}{self.photo_path}"
-                f"?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={SIGNATURE}"
+                f"?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={SIGNATURE}{photo_query}"
             )
         else:
             self.photo_path = f"/api/v1/media-files/{MEDIA_TOKEN}"
@@ -134,11 +137,23 @@ class FakeApi:
         if answer == "drop":
             request.close_connection = True
             return
+        if answer == "truncate":
+            # curl writes what arrived, then fails: the body is part of a good response.
+            _, _, full = self.default(route)
+            request.send_response(200)
+            request.send_header("X-Request-Id", f"req-{route}")
+            request.send_header("Content-Length", str(len(full) + 64))
+            request.end_headers()
+            request.wfile.write(full)
+            request.close_connection = True
+            return
         status, headers, payload = answer
         request.send_response(status)
         headers = {"X-Request-Id": f"req-{route}", "Content-Length": str(len(payload)), **headers}
         for name, value in headers.items():
-            if value is not None:
+            if name == "_raw":
+                request._headers_buffer.extend(f"{line}\r\n".encode() for line in value)
+            elif value is not None:
                 request.send_header(name, value)
         request.end_headers()
         request.wfile.write(payload)
@@ -157,7 +172,7 @@ def fake_api():
         server.close()
 
 
-def run(script: str, api: FakeApi, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+def run(script: str, api: FakeApi, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
     env_file = tmp_path / "dev.env"
     env_file.write_text(
         f"OCTOREVIEW_BASE_URL={api.base}\nOCTOREVIEW_APPLICATION_ID=app-1\n"
@@ -167,7 +182,7 @@ def run(script: str, api: FakeApi, tmp_path: Path) -> subprocess.CompletedProces
         ["bash", str(SCRIPTS / script), str(env_file)],
         capture_output=True,
         text=True,
-        env={**os.environ, "NO_PROXY": "*", "no_proxy": "*"},
+        env={**os.environ, "NO_PROXY": "*", "no_proxy": "*", **env},
         timeout=60,
         check=False,
     )
@@ -254,12 +269,86 @@ def test_an_unreachable_photo_host_names_the_step(fake_api, tmp_path):
 
     assert result.returncode == 1
     lines = result.stderr.splitlines()
-    assert lines[0].startswith("curl: (7)")  # curl names the host and port, not the path
-    assert lines[1:] == [
-        "quickstart: FAILED at photo_get (HTTP 000, request id -)",
-        "  no response body",
+    assert lines[0] == "quickstart: FAILED at photo_get (HTTP 000, request id -)"
+    assert lines[1].startswith("  curl: (7) Failed to connect to 127.0.0.1 port")
+    assert len(lines) == 2
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_an_echoed_url_in_the_reason_is_masked(fake_api, tmp_path):
+    # A store or proxy may repeat the request in its error; the reason stays one masked line.
+    api = fake_api(presigned=True)
+    api.answers["photo"] = (
+        403,
+        {"Content-Type": "application/xml"},
+        (
+            f"<Error><Code>AccessDenied</Code><Message>Denied {api.photo_url} or "
+            f"/bucket/photo.png?X-Amz-Signature={SIGNATURE}&amp;x=1\nretry</Message></Error>"
+        ).encode(),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[1:] == [
+        "  AccessDenied: Denied <url> or /bucket/photo.png?X-Amz-Signature=<masked>&amp;x=1 retry"
     ]
     assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_an_echoed_token_path_in_an_api_error_is_masked(fake_api, tmp_path):
+    api = fake_api()
+    api.answers["photo"] = (
+        403,
+        {"Content-Type": "application/json"},
+        envelope("media_token_invalid", f"No file at {api.photo_path}", "req-photo"),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[1:] == [
+        "  media_token_invalid: No file at /api/v1/media-files/<token>"
+    ]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+@pytest.mark.parametrize("raw", ["X-Amz-Request-Id:AMZ-TIGHT", "x-amz-request-id: \t AMZ-TIGHT  "])
+def test_the_request_id_reads_any_header_spacing(fake_api, tmp_path, raw):
+    api = fake_api(presigned=True)
+    api.answers["photo"] = (
+        403,
+        {"Content-Type": "application/xml", "X-Request-Id": None, "_raw": [raw]},
+        s3_error("AccessDenied", "Request has expired"),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[0] == (
+        "quickstart: FAILED at photo_get (HTTP 403, request id AMZ-TIGHT)"
+    )
+
+
+def test_a_url_with_brackets_is_fetched_as_written(fake_api, tmp_path):
+    # Without -g curl would glob "[" and print the whole URL, signature included, in its error.
+    api = fake_api(presigned=True, photo_query="&x-id=[1")
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_a_verbose_curlrc_does_not_print_the_key(fake_api, tmp_path, script):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".curlrc").write_text("verbose\n")
+    api = fake_api()
+
+    result = run(script, api, tmp_path, HOME=str(home), XDG_CONFIG_HOME=str(home))
+
+    assert result.returncode == 0, result.stderr
+    assert "Authorization" not in result.stderr
+    assert_no_secrets(result.stderr)
 
 
 def test_a_refused_upload_prints_the_stores_reason_only(fake_api, tmp_path):
@@ -277,6 +366,20 @@ def test_a_refused_upload_prints_the_stores_reason_only(fake_api, tmp_path):
         "quickstart: FAILED at upload_put (HTTP 403, request id AMZPUT)",
         "  SignatureDoesNotMatch: The request signature we calculated does not match.",
     ]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_a_cut_off_reply_prints_none_of_it(fake_api, tmp_path):
+    # The review's body, with its signed photo URL, arrives in part before the connection drops.
+    api = fake_api()
+    api.answers["review"] = "truncate"
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    lines = result.stderr.splitlines()
+    assert lines[0].startswith("curl: (18)")
+    assert lines[1:] == ["quickstart: FAILED at review (HTTP 000, request id req-review)"]
     assert_no_secrets(result.stderr + result.stdout)
 
 
@@ -314,10 +417,11 @@ def test_a_401_still_prints_the_error_and_the_key_hint(fake_api, tmp_path):
     assert_no_secrets(result.stderr)
 
 
-def test_the_smoke_test_prints_no_earlier_response_after_a_lost_reply(fake_api, tmp_path):
-    # `complete` answered with the signed photo URL; reading the review gets no reply.
+@pytest.mark.parametrize("answer", ["drop", "truncate"])
+def test_the_smoke_test_prints_no_response_but_its_own(fake_api, tmp_path, answer):
+    # `complete` answered with the signed photo URL; reading the review loses its reply.
     api = fake_api()
-    api.answers["review"] = "drop"
+    api.answers["review"] = answer
 
     result = run("smoke-upload.sh", api, tmp_path)
 

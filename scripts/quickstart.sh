@@ -33,12 +33,16 @@ fail() {
 }
 
 # request_id HEADERS: the response's X-Request-Id, or an S3-compatible store's x-amz-request-id;
-# "-" when there was no response.
+# "-" when there was no response. Any spacing after the colon.
 request_id() {
   local id
-  id=$(grep -i -m1 -E '^x-(amz-)?request-id:' "$1" 2>/dev/null | tr -d '\r' | cut -d' ' -f2) || true
+  id=$(awk 'tolower($0) ~ /^x-(amz-)?request-id:/ {
+    sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t\r]*$/, ""); print; exit }' "$1" 2>/dev/null) || true
   echo "${id:--}"
 }
+
+# Every curl starts with -q (ignore ~/.curlrc, whose `verbose` would print the Authorization header)
+# and -g (no URL globbing, whose errors print the whole URL).
 
 # api STEP METHOD PATH [JSON] -> the response body in $work/body; fails the step on a non-2xx.
 api() {
@@ -48,7 +52,12 @@ api() {
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
   # A connection error leaves curl's -o file as it was: clear the last step's response first.
   rm -f "$work/body" "$work/headers"
-  status=$(curl "${args[@]}" "$base/api/v1$path") || status=000
+  if ! status=$(curl -q -g "${args[@]}" "$base/api/v1$path"); then
+    # The transfer failed. What curl wrote may be part of a good response, such as the review with
+    # its signed media URL, so none of it prints.
+    status=000
+    rm -f "$work/body"
+  fi
   if [ "${status:0:1}" != 2 ]; then
     if [ "$status" = 401 ]; then
       # Each path has its own database, so a key seeded by one is unknown to the other.
@@ -59,29 +68,47 @@ api() {
 }
 field() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' "$work/body" "$1"; }
 
-# reason FILE: one line on why a signed-URL request failed, never the body itself, which can echo
-# the URL's token or signature: an API error's code and message, an S3-style XML error's Code and
-# Message, or the body's size.
+# reason BODY CURL_ERRORS: why a signed-URL request failed, never the body or the URL, either of
+# which can carry the token or signature. One line each: curl's own error, then the code and
+# message of an API error or an S3-style XML error. A store or proxy may echo the request in
+# those, so URLs, token paths and X-Amz-* values are masked and each line is cut at 200 characters.
 reason() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "$2" <<'PY'
 import json, os, re, sys
 
-raw = open(sys.argv[1], "rb").read() if os.path.exists(sys.argv[1]) else b""
+
+def read(path):
+    return open(path, "rb").read() if os.path.exists(path) else b""
+
+
+def safe(text):
+    text = re.sub(r"[A-Za-z][\w+.-]*://\S+", "<url>", text)
+    text = re.sub(r"/media-(files|uploads)/[^\s\"'<>]+", r"/media-\1/<token>", text)
+    text = re.sub(r"(X-Amz-[\w-]+)=[^&\s\"'<>]*", r"\1=<masked>", text, flags=re.IGNORECASE)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    return " ".join(text.split())[:200]
+
+
+curl_error = read(sys.argv[2]).decode("utf-8", "replace").strip()
+if curl_error:
+    print(safe(curl_error))
+raw = read(sys.argv[1])
+line = ""
 try:
     error = json.loads(raw)["error"]
-    print(f"{error['code']}: {error['message']}")
-    sys.exit()
+    line = f"{error['code']}: {error['message']}"
 except (ValueError, KeyError, TypeError):
-    pass
-text = raw.decode("utf-8", "replace")
-code = re.search(r"<Code>([\w.-]{1,64})</Code>", text)
-message = re.search(r"<Message>([^<]{1,200})</Message>", text)
-if code:
-    print(code.group(1) + (f": {message.group(1)}" if message else ""))
-elif raw:
-    print(f"the response is not an error envelope ({len(raw)} bytes)")
-else:
-    print("no response body")
+    text = raw.decode("utf-8", "replace")
+    code = re.search(r"<Code>([^<]{1,64})</Code>", text)
+    message = re.search(r"<Message>([^<]{1,500})</Message>", text)
+    if code:
+        line = code.group(1) + (f": {message.group(1)}" if message else "")
+    elif raw:
+        line = f"the response is not an error envelope ({len(raw)} bytes)"
+    elif not curl_error:
+        line = "no response body"
+if line:
+    print(safe(line))
 PY
 }
 
@@ -91,12 +118,16 @@ PY
 signed() {
   local step=$1 out=$2 url=$3
   shift 3
-  rm -f "$out" "$work/signed-headers"
+  rm -f "$out" "$work/signed-headers" "$work/curl-error"
   # ${1+"$@"}: the photo passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
-  signed_status=$(curl -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
-    ${1+"$@"} "$url") || signed_status=000
+  # curl's own errors go through `reason` too: some name the URL.
+  if ! signed_status=$(curl -q -g -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
+    ${1+"$@"} "$url" 2>"$work/curl-error"); then
+    signed_status=000
+    rm -f "$out"
+  fi
   if [ "${signed_status:0:1}" != 2 ]; then
-    reason "$out" >"$work/reason"
+    reason "$out" "$work/curl-error" >"$work/reason"
     fail "$step" "$signed_status" "$(request_id "$work/signed-headers")" "$work/reason"
   fi
 }

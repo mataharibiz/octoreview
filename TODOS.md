@@ -353,3 +353,113 @@ this file to `server/TODOS.md`. Each item was deferred by the 2026-11-18 /autopl
   `make run`'s banner restates its true values until then.
 - **Effort:** human S / CC S. **Priority:** P3.
 - **Trigger:** a misconfigured flag reported in an issue.
+
+## Added by the admin navigation review (2026-11-30)
+
+### ADM-1: Pending-count badges and queue indexes — DEFERRED
+- **What:** Counts on Reviews and Review media, or on their "Awaiting moderation" tabs, plus
+  partial indexes for the queues: `Index(fields=["created_at", "id"],
+  condition=Q(status="pending"))` on reviews and `condition=Q(status="ready",
+  moderation_status="pending")` on media, built concurrently on PostgreSQL.
+- **Why:** Operators see a queue's size only by opening it. Every review index leads with
+  `tenant_id`/`application_id` or `entity` (`octoreview/reviews/models.py`), so a cross-tenant
+  `status` count is a full scan on every console page render.
+- **Pros:** The queue's size on every page; the same indexes serve the queue views' count and
+  oldest-first sort.
+- **Cons:** A cached counter or new indexes to own; a concurrent index build in a migration.
+- **Context:** Today a queue view runs one filtered count and an unindexed oldest-first sort, like
+  the plain list's newest-first one. The admin navigation plan set a 200 ms budget per queue
+  query.
+- **Effort:** human M / CC S. **Priority:** P2 (P1 if a queue query exceeds 200 ms).
+- **Trigger:** an application in production with pre-publication moderation, where operators need
+  the queue's size, or a queue view slower than that budget.
+
+### ADM-2: Environment label in the console header — DEFERRED
+- **What:** Unfold's `ENVIRONMENT` callback shows which deployment the console belongs to.
+- **Why:** An operator should tell production from staging before moderating.
+- **Pros:** One glance prevents a moderation decision on the wrong deployment.
+- **Cons:** A new setting to document and set per deployment.
+- **Context:** Compose already turns the console on for local runs; production turns it off by
+  default.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** the first production deployment with the console on.
+
+### ADM-3: Exact-id search — DEFERRED
+- **What:** `get_search_results` turns a UUID search term into a `pk` filter on Reviews and
+  Review media, and the command palette searches models through it (`COMMAND["search_models"]`).
+- **Why:** Changelist search runs `icontains` on `id` (Reviews `id` and `author_id`, Review media
+  `id`, `octoreview/console/admin.py`), which PostgreSQL cannot serve from an index, and
+  `search_models` would add the same scan to the palette.
+- **Pros:** Finding a review or entity by id from any page, with a bounded query.
+- **Cons:** Two search paths per list, each with its own tests.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** operators asking to find an entity or review by id from any page, or a slow
+  changelist search.
+
+### ADM-4: Widen the Unfold range — DEFERRED
+- **What:** Move `django-unfold` past `<0.103` (0.111 is the documented version, with `rail`).
+- **Why:** `pyproject.toml` pins `>=0.101,<0.103` and Dependabot is lockfile-only, so newer
+  releases need a manual PR.
+- **Pros:** Upstream fixes, including security fixes, and the newer sidebar options.
+- **Cons:** The console's vendor-coupled templates (`console/queue_change_list.html`,
+  `console/index.html`) and the constants block in `tests/console/test_navigation.py` must be
+  rechecked against the new markup.
+- **Effort:** human M / CC M. **Priority:** P2.
+- **Trigger:** an Unfold security advisory above 0.102, or the next console change after #76.
+
+### ADM-5: Keyboard and screen-reader fixes in Unfold's chrome — DEFERRED
+- **What:** Fix, upstream or through template overrides from a project `TEMPLATES["DIRS"]` entry:
+  the header's sidebar toggle is a `<span x-on:click>` (`welcomemsg.html`); below 1280px the
+  sidebar overlay neither takes focus when `[` opens it nor closes on Escape; the active tab and
+  sidebar link carry no `aria-current`; the brand symbol link's accessible name is the symbol's
+  name ("reviews"), not "Home"; the empty changelist block suggests creating an item on read-only
+  lists; History pages name the app by its raw label.
+- **Why:** Operators who rely on the keyboard or a screen reader hit each of these.
+- **Pros:** The console works from the keyboard on narrow screens; assistive tech announces the
+  current page.
+- **Cons:** Template overrides of vendor markup break on upgrades; a copy inside the console app
+  loses to Unfold's own templates, so it needs a `TEMPLATES["DIRS"]` entry.
+- **Context:** The queues already have their own empty state (#76).
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** an operator who relies on the keyboard or a screen reader reports it, or ADM-4
+  lands without an upstream fix.
+
+### ADM-6: Revision decisions in the console — DEFERRED
+- **What:** Approve and reject actions on Review revisions, with the same version-guarded
+  confirmation page review publishing uses.
+- **Why:** Pre-moderation edits are decided through the API today; the Review revisions page says
+  how (`docs/operations.md`, "Deciding a review revision").
+- **Pros:** One place for every moderation decision.
+- **Cons:** Another confirmation flow and its tests.
+- **Effort:** human M / CC S. **Priority:** P3.
+- **Trigger:** operators handling pre-moderation edits in the console instead of the API.
+
+### ADM-7: No approval of an unseen file — DEFERRED
+- **What:** The media approve and review publish confirmations leave out items whose file link
+  could not be signed, and show the count that will be approved.
+- **Why:** #76 only says so on the row ("Preview unavailable"); approving still publishes a file
+  the moderator could not open.
+- **Pros:** Nothing goes public unseen.
+- **Cons:** A moderation rule change, so `docs/spec.md` changes first; a storage outage blocks
+  approvals of media until it ends.
+- **Context:** Each such page logs `console_preview_unsigned` (`docs/operations.md`, "Preview
+  unavailable"). The DX and eng outside voices of the admin navigation review would have brought
+  it into #76.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** a moderator approves a file they could not open, or signing failures show in
+  production logs.
+
+### ADM-8: A moderation action checks the state the operator saw — DEFERRED
+- **What:** Pass the expected moderation status or review status into the write and refuse a
+  mismatch under the row's lock.
+- **Why:** `moderate_media` re-checks only `status == ready` under its lock, and review
+  transitions check only the transition table, so a queue reject that reaches the lock after
+  another moderator's approve overwrites it, and remove is still valid after a pending review was
+  published. The queue filter on the action POST (#76) leaves only the time between that query
+  and each row's lock.
+- **Pros:** Two moderators on one queue cannot overwrite each other's decisions.
+- **Cons:** A lifecycle rule change, so `docs/spec.md` changes first, and the API's reject has the
+  same semantics.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** two moderators working one queue, or an audit log showing an approve overwritten
+  within seconds.

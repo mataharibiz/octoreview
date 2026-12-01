@@ -10,14 +10,21 @@ from __future__ import annotations
 import json
 import uuid
 from typing import Any
+from urllib.parse import urlencode
 
 from django.contrib import admin, messages
+from django.contrib.admin.views.main import ORDER_VAR, PAGE_VAR, SEARCH_VAR
 from django.http import HttpRequest
 from django.utils.html import format_html
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
+from unfold.views import ChangeList
 
+from octoreview.console.navigation import queue_requested
 from octoreview.core.audit_context import AuditContext
 from octoreview.core.errors import DomainError
+
+# A queue lists the oldest waiting item first, so the next one to decide is on the first page.
+QUEUE_ORDERING = ("created_at", "id")
 
 
 def admin_audit_context(
@@ -80,3 +87,57 @@ class ModerationModelAdmin(ReadOnlyModelAdmin):
                 succeeded += 1
         if succeeded:
             messages.success(request, f"{done} {succeeded} item(s).")
+
+
+class QueueChangeList(ChangeList):
+    """Draws the header's sort arrows from the queue's order on a queue view.
+
+    Django orders the rows with `ModelAdmin.get_ordering` but draws the arrows from the default
+    ordering read here, so without this the "Created at" arrow would point the wrong way.
+    """
+
+    def _get_default_ordering(self):
+        if queue_requested(self.model_admin.queue, self.params):
+            return QUEUE_ORDERING
+        return super()._get_default_ordering()
+
+
+class QueueModelAdmin(ModerationModelAdmin):
+    """A moderation list with an "Awaiting moderation" tab, filtered by `queue`.
+
+    On the queue view the list runs oldest first (a column sort still wins), shows a note on what
+    waits there, and an empty queue says so instead of Unfold's "Create a new item or reset your
+    filters", whose button would leave the queue.
+    """
+
+    queue: dict[str, str] = {}
+    list_before_template = "console/queue_note.html"
+    change_list_template = "console/queue_change_list.html"
+    # Drops the second, whole-table COUNT(*) Django runs on every page of these lists.
+    show_full_result_count = False
+
+    def get_ordering(self, request):
+        if queue_requested(self.queue, request.GET):
+            return QUEUE_ORDERING
+        return super().get_ordering(request)
+
+    def get_changelist(self, request, **kwargs):
+        return QueueChangeList
+
+    def changelist_view(self, request, extra_context=None):
+        on_queue = queue_requested(self.queue, request.GET)
+        context = {"queue_view": on_queue}
+        if on_queue:
+            context["queue_url"] = f"{request.path}?{urlencode(self.queue)}"
+            context["queue_narrowed"] = narrows_queue(self.queue, request.GET)
+        return super().changelist_view(request, {**context, **(extra_context or {})})
+
+
+def narrows_queue(queue: dict[str, str], params) -> bool:
+    """A search, or a filter beyond the queue's own, hides some waiting items."""
+
+    for key, value in params.items():
+        if key in queue or key in (ORDER_VAR, PAGE_VAR) or (key == SEARCH_VAR and not value):
+            continue
+        return True
+    return False

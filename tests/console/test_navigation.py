@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from django.conf import settings
 from django.contrib import admin
 from django.core.cache import cache
+from django.core.management import call_command
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.module_loading import import_string
 
+from octoreview.console import navigation
 from octoreview.console.navigation import search_pages
-from octoreview.reviews.models import ReviewStatus
+from octoreview.entities.models import ApplicationSettings
+from octoreview.media.models import ReviewMedia
+from octoreview.reviews.models import Review, ReviewRevision, ReviewStatus
 from tests.console.conftest import make_media, make_review
 from tests.openapi.conftest import api_docs
 
@@ -29,6 +36,8 @@ ALL_APPLICATIONS = "All applications"  # unfold/helpers/app_list_all.html
 BRAND_SYMBOL = '<span class="material-symbols-outlined md-18">reviews</span>'
 DEFAULT_SYMBOL = 'md-18">settings</span>'  # unfold/helpers/site_icon.html's default gear
 BRAND_LINK_CLASS = "bg-primary-600"  # the symbol link, before id="site-name"
+TABS_ID = "tabs-items"  # unfold/helpers/tab_items.html
+NOTE_CLASS = "leading-relaxed mb-3 text-sm text-subtle"  # the console's own notes
 
 REVIEWS = "/admin/reviews/review/"
 MEDIA = "/admin/media/reviewmedia/"
@@ -103,9 +112,9 @@ class _ElementFinder(HTMLParser):
 
 def element(html: str, tag: str | None = None, **attrs: str) -> str:
     """The inner HTML of the first element matching `tag` and `attrs` (`aria_label` for
-    `aria-label`); fails the test when there is none."""
+    `aria-label`, `class_` for `class`); fails the test when there is none."""
 
-    wanted = {name.replace("_", "-"): value for name, value in attrs.items()}
+    wanted = {name.rstrip("_").replace("_", "-"): value for name, value in attrs.items()}
     finder = _ElementFinder(tag, wanted)
     finder.feed(html)
     finder.close()
@@ -442,3 +451,316 @@ def test_the_palette_pages_run_no_query(console, rf, django_assert_num_queries):
             "Reviews awaiting moderation",
             "Review media awaiting moderation",
         ]
+
+
+# --- queue tabs -------------------------------------------------------------------------------
+
+REVIEW_TAB = f"{REVIEWS}?status__exact=pending"
+MEDIA_TAB = f"{MEDIA}?status__exact=ready&moderation_status__exact=pending"
+
+
+def get(client, path: str, **query: str) -> str:
+    """The page at `path` with `query` added to its own query string (the test client would
+    replace it)."""
+
+    base, _, own = path.partition("?")
+    merged = {key: value for key, (value,) in parse_qs(own).items()}
+    return client.get(base, {**merged, **query}).content.decode()
+
+
+def tab_titles(html: str, *, active: bool | None = None) -> list[str]:
+    found = links(element(html, "nav", id=TABS_ID))
+    return [link["text"] for link in found if active is None or (ACTIVE_CLASS in link["classes"])]
+
+
+@pytest.mark.parametrize(
+    ("path", "tab", "sidebar"),
+    [
+        (REVIEWS, "All reviews", "Reviews"),
+        (REVIEW_TAB, "Awaiting moderation", "Reviews"),
+        (MEDIA, "All media", "Review media"),
+        (MEDIA_TAB, "Awaiting moderation", "Review media"),
+    ],
+)
+def test_one_tab_is_active(console, root_client, path, tab, sidebar):
+    html = root_client.get(path).content.decode()
+
+    assert tab_titles(html, active=True) == [tab]
+    assert active_titles(html) == [sidebar]
+
+
+def test_the_tabs_are_links(console, root_client):
+    found = {
+        link["text"]: link["href"]
+        for link in links(element(root_client.get(MEDIA).content.decode(), "nav", id=TABS_ID))
+    }
+
+    assert found == {"All media": MEDIA, "Awaiting moderation": MEDIA_TAB}
+
+
+def test_a_status_matching_neither_tab_marks_neither(console, root_client):
+    html = root_client.get(REVIEWS, {"status__exact": "published"}).content.decode()
+
+    assert tab_titles(html) == ["All reviews", "Awaiting moderation"]
+    assert tab_titles(html, active=True) == []
+
+
+@pytest.mark.parametrize(
+    ("query", "review_queue", "all_reviews"),
+    [
+        ({}, False, True),
+        ({"status__exact": "pending"}, True, False),
+        ({"status__exact": "pending", "q": "late", "p": "2", "o": "3"}, True, False),
+        ({"status__exact": "published"}, False, False),
+    ],
+)
+def test_the_review_tab_predicates(rf, query, review_queue, all_reviews):
+    request = rf.get(REVIEWS, query)
+
+    assert navigation.review_queue_requested(request.GET) is review_queue
+    assert navigation.all_reviews_active(request) is all_reviews
+
+
+@pytest.mark.parametrize(
+    ("query", "media_queue", "all_media"),
+    [
+        ({}, False, True),
+        ({"status__exact": "ready", "moderation_status__exact": "pending"}, True, False),
+        (
+            {"status__exact": "ready", "moderation_status__exact": "pending", "q": "x", "p": "2"},
+            True,
+            False,
+        ),
+        ({"moderation_status__exact": "pending"}, False, False),
+        ({"status__exact": "deleted"}, False, False),
+    ],
+)
+def test_the_media_tab_predicates(rf, query, media_queue, all_media):
+    request = rf.get(MEDIA, query)
+
+    assert navigation.media_queue_requested(request.GET) is media_queue
+    assert navigation.all_media_active(request) is all_media
+
+
+def test_each_filtered_tab_link_matches_its_queue(console):
+    queues = {
+        "reviews.review": navigation.REVIEW_QUEUE,
+        "media.reviewmedia": navigation.MEDIA_QUEUE,
+    }
+    for tab in settings.UNFOLD["TABS"]:
+        filtered = [str(item["link"]) for item in tab["items"] if "?" in str(item["link"])]
+        assert len(filtered) == 1
+        query = {key: value for key, (value,) in parse_qs(urlparse(filtered[0]).query).items()}
+        assert query == queues[tab["models"][0]]
+
+
+def test_every_active_path_imports():
+    for tab in settings.UNFOLD["TABS"]:
+        for item in tab["items"]:
+            if isinstance(item.get("active"), str):
+                try:
+                    import_string(item["active"])
+                except ImportError as exc:  # Unfold would keep the string: always active
+                    pytest.fail(f"{item['active']} does not import: {exc}")
+
+
+# --- queue views ------------------------------------------------------------------------------
+
+
+def row_order(html: str, *names: str) -> list[str]:
+    table = element(html, "table", id="result_list")
+    return sorted(names, key=table.index)
+
+
+def test_the_review_queue_lists_the_oldest_first(console, root_client):
+    now = timezone.now()
+    make_review(title="Older", rating=5, created_at=now - timedelta(hours=1))
+    make_review(title="Newer", rating=1, author_id="u2", created_at=now)
+    make_review(title="Live", author_id="u3", status=ReviewStatus.PUBLISHED, created_at=now)
+
+    queue = root_client.get(REVIEW_TAB).content.decode()
+    assert row_order(queue, "Older", "Newer") == ["Older", "Newer"]
+    assert "Live" not in element(queue, "table", id="result_list")
+
+    by_rating = get(root_client, REVIEW_TAB, o="2")  # index 0 is the action checkbox
+    assert row_order(by_rating, "Older", "Newer") == ["Newer", "Older"]
+
+    plain = root_client.get(REVIEWS).content.decode()
+    assert row_order(plain, "Older", "Newer", "Live")[-1] == "Older"
+
+
+def test_the_media_queue_lists_the_oldest_first(console, root_client):
+    now = timezone.now()
+    make_media(make_review(title="Older"), created_at=now - timedelta(hours=1))
+    make_media(make_review(title="Newer", author_id="u2"), created_at=now)
+
+    queue = root_client.get(MEDIA_TAB).content.decode()
+    assert row_order(queue, "Older", "Newer") == ["Older", "Newer"]
+    plain = root_client.get(MEDIA).content.decode()
+    assert row_order(plain, "Older", "Newer") == ["Newer", "Older"]
+
+
+@pytest.mark.parametrize(("tab", "created_at"), [(REVIEW_TAB, 8), (MEDIA_TAB, 7)])
+def test_the_queue_header_shows_the_oldest_first_arrow(console, root_client, tab, created_at):
+    make_media(make_review())
+    head = element(root_client.get(tab).content.decode(), "thead")
+
+    column = next(part for part in head.split("<th ") if "Created at" in " ".join(part.split()))
+    assert "toggle ascending" in column
+    assert f"o=-{created_at}" in hrefs(column)[0]  # the first click sorts newest first
+
+
+def test_the_queue_lists_skip_the_whole_table_count():
+    assert admin.site._registry[Review].show_full_result_count is False
+    assert admin.site._registry[ReviewMedia].show_full_result_count is False
+
+
+def test_the_review_queue_note(console, root_client):
+    make_review()
+    note = element(root_client.get(REVIEW_TAB).content.decode(), "p", class_=NOTE_CLASS)
+
+    assert "oldest first unless you sort by a column" in text(note)
+    assert "pre-moderation" in text(note)
+    assert hrefs(note) == ["/admin/entities/applicationsettings/", "/admin/reviews/reviewrevision/"]
+    assert "unless you sort by a column" not in root_client.get(REVIEWS).content.decode()
+
+
+def test_the_media_queue_note(console, root_client):
+    note = element(root_client.get(MEDIA_TAB).content.decode(), "p", class_=NOTE_CLASS)
+
+    assert text(note).startswith("Media waiting for approval, oldest first")
+    assert "go public with that review" in text(note)
+    assert "unless you sort by a column" not in root_client.get(MEDIA).content.decode()
+
+
+@pytest.mark.parametrize("tab", [REVIEW_TAB, MEDIA_TAB])
+def test_an_empty_queue_says_nothing_is_waiting(console, root_client, tab):
+    html = root_client.get(tab).content.decode()
+
+    assert "Nothing is waiting." in html
+    assert "No waiting item matches" not in html
+    for vendor in ("No results found", "Create a new item", "Reset filters"):
+        assert vendor not in html, vendor
+
+
+@pytest.mark.parametrize("narrowing", [{"q": "nomatch"}, {"rating__exact": "1"}])
+def test_a_narrowed_queue_offers_the_whole_queue(console, root_client, narrowing):
+    make_review(rating=4)
+
+    html = get(root_client, REVIEW_TAB, **narrowing)
+
+    assert "No waiting item matches the search or filters." in html
+    assert "Nothing is waiting." not in html
+    assert "Reset filters" not in html
+    shown = [link for link in links(html) if link.get("text") == "Show the whole queue"]
+    assert [link["href"] for link in shown] == [REVIEW_TAB]
+
+
+def test_a_queue_with_rows_renders_them(console, root_client):
+    make_review(title="Waiting")
+
+    html = root_client.get(REVIEW_TAB).content.decode()
+
+    assert "Waiting" in element(html, "table", id="result_list")
+    assert "Nothing is waiting." not in html
+
+
+def test_an_empty_plain_list_keeps_the_vendor_block(console, root_client):
+    html = root_client.get(REVIEWS).content.decode()
+
+    assert "No results found" in html
+    assert "Nothing is waiting." not in html
+
+
+# --- review revisions, columns ----------------------------------------------------------------
+
+REVISIONS = "/admin/reviews/reviewrevision/"
+
+
+def test_the_revisions_note_says_how_to_decide_through_the_api(console, root_client):
+    with api_docs(True):
+        note = element(root_client.get(REVISIONS).content.decode(), "p", class_=NOTE_CLASS)
+    with api_docs(False):
+        docs_off = element(root_client.get(REVISIONS).content.decode(), "p", class_=NOTE_CLASS)
+
+    for needed in (
+        "GET /api/v1/reviews/{review_id}/revision",
+        "GET /api/v1/reviews/{review_id}",
+        "POST /api/v1/reviews/{review_id}/revision/approve",
+        "/revision/reject",
+        "reviews:read",
+        "reviews:moderate",
+        "X-Tenant-ID",
+        "X-Namespace-Type",
+        "X-Namespace-ID",
+        "application_id",
+        "expected_media_version",
+        "Deciding a review revision",
+    ):
+        assert needed in text(note), needed
+    assert hrefs(note) == ["/api/docs/redoc/"]
+    assert hrefs(docs_off) == []
+    assert text(docs_off).startswith("Each row is a pending edit")
+
+
+def test_the_revisions_list_shows_what_the_api_calls_need(console, root_client):
+    global_review = make_review(tenant_id="tenant-g", application_id="app-g")
+    scoped = make_review(
+        author_id="u2", namespace_type="merchant", namespace_id="m-9", external_id="sku-2"
+    )
+    for review in (global_review, scoped):
+        ReviewRevision.objects.create(review=review, rating=3, title="Edit", base_version=1)
+
+    table = element(root_client.get(REVISIONS).content.decode(), "table", id="result_list")
+
+    for value in (
+        str(global_review.id),
+        str(scoped.id),
+        "tenant-g",
+        "app-g",
+        "global",
+        "merchant/m-9",
+    ):
+        assert value in table, value
+    assert "Review id" in element(root_client.get(REVISIONS).content.decode(), "thead")
+    call_command("check")  # related lookups pass admin.E108
+
+
+def test_appended_columns_keep_the_released_sort_indexes():
+    media_admin = admin.site._registry[ReviewMedia]
+    revisions_admin = admin.site._registry[ReviewRevision]
+
+    assert media_admin.list_display[:7] == (
+        "review",
+        "kind",
+        "status",
+        "moderation_status",
+        "content_type",
+        "size_bytes",
+        "created_at",
+    )
+    assert media_admin.list_display[7:] == ("tenant_id", "application_id")
+    assert revisions_admin.list_display[:5] == (
+        "review",
+        "rating",
+        "title",
+        "base_version",
+        "created_at",
+    )
+
+
+def test_application_settings_show_the_mode_in_effect(console, root_client):
+    ApplicationSettings.objects.create(tenant_id="t", application_id="app-null")
+    ApplicationSettings.objects.create(
+        tenant_id="t", application_id="app-pre", moderation_mode="pre_moderation"
+    )
+    path = "/admin/entities/applicationsettings/"
+
+    table = element(root_client.get(path).content.decode(), "table", id="result_list")
+    assert "auto_publish" in table  # an inherited null reads as the mode that applies
+
+    ascending = root_client.get(path, {"o": "2"}).content.decode()
+    descending = root_client.get(path, {"o": "-2"}).content.decode()
+    assert row_order(ascending, "app-null", "app-pre") != row_order(
+        descending, "app-null", "app-pre"
+    )

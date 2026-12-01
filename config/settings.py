@@ -13,6 +13,7 @@ from pathlib import Path
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import reverse_lazy
+from django.utils.text import format_lazy
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -251,6 +252,46 @@ UNFOLD = {
     },
     # Ctrl+K also finds the two moderation queues and the home page.
     "COMMAND": {"search_callback": "octoreview.console.navigation.search_pages"},
+    # "Awaiting moderation" tabs, no counts (TODOS.md ADM-1). The queues are defined once in
+    # octoreview/console/navigation.py (REVIEW_QUEUE, MEDIA_QUEUE); the filtered links stay
+    # literal here, since importing console code into settings would load app modules before the
+    # app registry, and a test compares each with its constant. Each "All" tab names its own
+    # `active` test: Unfold's default match would also mark it on the filtered URL.
+    "TABS": [
+        {
+            "models": ["reviews.review"],
+            "items": [
+                {
+                    "title": "All reviews",
+                    "link": reverse_lazy("admin:reviews_review_changelist"),
+                    "active": "octoreview.console.navigation.all_reviews_active",
+                },
+                {
+                    "title": "Awaiting moderation",
+                    "link": format_lazy(
+                        "{}?status__exact=pending", reverse_lazy("admin:reviews_review_changelist")
+                    ),
+                },
+            ],
+        },
+        {
+            "models": ["media.reviewmedia"],
+            "items": [
+                {
+                    "title": "All media",
+                    "link": reverse_lazy("admin:media_reviewmedia_changelist"),
+                    "active": "octoreview.console.navigation.all_media_active",
+                },
+                {
+                    "title": "Awaiting moderation",
+                    "link": format_lazy(
+                        "{}?status__exact=ready&moderation_status__exact=pending",
+                        reverse_lazy("admin:media_reviewmedia_changelist"),
+                    ),
+                },
+            ],
+        },
+    ],
 }
 
 # Bundled static files only (the admin console's and the API docs' bundles), collected into the

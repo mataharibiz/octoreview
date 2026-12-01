@@ -15,7 +15,8 @@ from django.template.response import TemplateResponse
 from django.utils import timezone
 
 from octoreview.audit.models import AuditLog
-from octoreview.console.base import ModerationModelAdmin, ReadOnlyModelAdmin, pretty_json
+from octoreview.console.base import QueueModelAdmin, ReadOnlyModelAdmin, pretty_json
+from octoreview.console.navigation import MEDIA_QUEUE, REVIEW_QUEUE
 from octoreview.entities.models import ApplicationSettings, Entity
 from octoreview.events.models import OutboxEvent
 from octoreview.lifecycle import transitions
@@ -114,9 +115,15 @@ class OutboxEventAdmin(ReadOnlyModelAdmin):
 
 @admin.register(ApplicationSettings)
 class ApplicationSettingsAdmin(ReadOnlyModelAdmin):
-    list_display = ("tenant_id", "application_id", "moderation_mode", "max_storage_bytes")
+    # The third column stays at index 2, so a sorted 1.0.0 bookmark (`?o=2`) keeps working.
+    list_display = ("tenant_id", "application_id", "moderation_mode_in_effect", "max_storage_bytes")
     search_fields = ("tenant_id", "application_id")
     ordering = ("tenant_id", "application_id")
+
+    @admin.display(description="Moderation mode", ordering="moderation_mode")
+    def moderation_mode_in_effect(self, obj) -> str:
+        # Null inherits the server default, so it reads as the mode that applies, not "-".
+        return obj.effective_moderation_mode
 
 
 @admin.register(Entity)
@@ -166,7 +173,8 @@ def versions_from(request, review_id) -> tuple[int | None, int | None]:
 
 
 @admin.register(Review)
-class ReviewAdmin(ModerationModelAdmin):
+class ReviewAdmin(QueueModelAdmin):
+    queue = REVIEW_QUEUE
     list_display = (
         "title",
         "rating",
@@ -255,12 +263,39 @@ class ReviewAdmin(ModerationModelAdmin):
 
 @admin.register(ReviewRevision)
 class ReviewRevisionAdmin(ReadOnlyModelAdmin):
-    list_display = ("review", "rating", "title", "base_version", "created_at")
+    # Revisions are decided through the API (the note above the list says how); the appended
+    # columns carry every value those calls need. Appended, so 1.0.0 sort bookmarks keep theirs.
+    list_display = (
+        "review",
+        "rating",
+        "title",
+        "base_version",
+        "created_at",
+        "review_uuid",
+        "review__tenant_id",
+        "review__application_id",
+        "namespace",
+    )
+    list_select_related = ("review",)
     ordering = ("-created_at", "-id")
+    list_before_template = "console/revision_note.html"
+
+    @admin.display(description="Review id", ordering="review__id")
+    def review_uuid(self, obj) -> str:
+        return str(obj.review_id)
+
+    @admin.display(description="Namespace")
+    def namespace(self, obj) -> str:
+        review = obj.review
+        if review.namespace_type is None:
+            return "global"
+        return f"{review.namespace_type}/{review.namespace_id}"
 
 
 @admin.register(ReviewMedia)
-class ReviewMediaAdmin(ModerationModelAdmin):
+class ReviewMediaAdmin(QueueModelAdmin):
+    queue = MEDIA_QUEUE
+    # tenant and application are appended, so every 1.0.0 column keeps its `o=` index.
     list_display = (
         "review",
         "kind",
@@ -269,6 +304,8 @@ class ReviewMediaAdmin(ModerationModelAdmin):
         "content_type",
         "size_bytes",
         "created_at",
+        "tenant_id",
+        "application_id",
     )
     list_filter = ("status", "moderation_status", "kind")
     search_fields = ("id",)

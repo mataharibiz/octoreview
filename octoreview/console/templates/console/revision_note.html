@@ -1,0 +1,21 @@
+{% comment %}
+Above the Review revisions list (ReviewRevisionAdmin.list_before_template), always shown. The
+console cannot decide revisions (TODOS.md ADM-6), so this says how to through the API; the list's
+appended columns carry every value the calls need. The "API reference" link shows only while the
+docs routes exist.
+{% endcomment %}
+{% url 'redoc' as redoc_url %}
+<p class="leading-relaxed mb-3 text-sm text-subtle">
+    Each row is a pending edit to a published review and disappears once decided. Decide it
+    through the API with a key that has <code>reviews:read</code> and <code>reviews:moderate</code>.
+    Send the row's tenant as <code>X-Tenant-ID</code>, its application as
+    <code>?application_id=</code>, and for a namespaced row <code>X-Namespace-Type</code> and
+    <code>X-Namespace-ID</code>. <code>GET /api/v1/reviews/{review_id}/revision</code> returns the
+    revision id; <code>GET /api/v1/reviews/{review_id}</code> returns the review's
+    <code>version</code> and <code>media_version</code>; then
+    <code>POST /api/v1/reviews/{review_id}/revision/approve</code> with <code>revision_id</code>,
+    <code>expected_version</code> and <code>expected_media_version</code>, or
+    <code>/revision/reject</code> with <code>revision_id</code>. A 409 names what moved:
+    docs/operations.md, “Deciding a review revision”, has a worked example and what each one
+    means.{% if redoc_url %} <a href="{{ redoc_url }}" class="underline">API reference</a>{% endif %}
+</p>

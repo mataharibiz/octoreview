@@ -1,0 +1,20 @@
+{% comment %}
+Above the Reviews and Review media lists (QueueModelAdmin.list_before_template), only on the
+"Awaiting moderation" view: what waits there and in what order. Classes from unfold's
+precompiled stylesheet only.
+{% endcomment %}
+{% if queue_view %}
+<p class="leading-relaxed mb-3 text-sm text-subtle">
+    {% if opts.model_name == "review" %}
+    Pending reviews, oldest first unless you sort by a column. A review waits here when its
+    application was in pre-moderation as the review was created (see
+    <a href="{% url 'admin:entities_applicationsettings_changelist' %}" class="underline">Application settings</a>);
+    changing the mode later leaves it here until decided. Edits to published reviews wait in
+    <a href="{% url 'admin:reviews_reviewrevision_changelist' %}" class="underline">Review revisions</a>.
+    {% else %}
+    Media waiting for approval, oldest first unless you sort by a column. A file added to an
+    already published review waits here when its application was in pre-moderation as its upload
+    completed; media on a pending review go public with that review.
+    {% endif %}
+</p>
+{% endif %}

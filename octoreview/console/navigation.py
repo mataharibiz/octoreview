@@ -26,6 +26,34 @@ def queue_url(changelist: str, queue: dict[str, str]) -> str:
     return f"{reverse(changelist)}?{urlencode(queue)}"
 
 
+# --- which tab is active ----------------------------------------------------------------------
+# Search, sort, page and the other filters never change the active tab; a status filter that
+# matches neither tab (`?status__exact=published`) marks neither. Unfold's default match would
+# also light an unfiltered "All" tab on the filtered URL, hence the explicit `active` paths.
+
+
+def queue_requested(queue: dict[str, str], params) -> bool:
+    """`params` (`request.GET`, or a changelist's `params`) holds every pair of `queue`."""
+
+    return bool(queue) and all(params.get(key) == value for key, value in queue.items())
+
+
+def review_queue_requested(params) -> bool:
+    return queue_requested(REVIEW_QUEUE, params)
+
+
+def media_queue_requested(params) -> bool:
+    return queue_requested(MEDIA_QUEUE, params)
+
+
+def all_reviews_active(request) -> bool:
+    return "status__exact" not in request.GET
+
+
+def all_media_active(request) -> bool:
+    return not {"status__exact", "moderation_status__exact"} & request.GET.keys()
+
+
 def search_pages(request, search_term: str) -> list[SearchResult]:
     """Command palette results beyond Unfold's model names: the queues and the home page.
 

@@ -76,6 +76,7 @@ class ReviewMedia(NamespaceScopedModel):
 
     class Meta:
         db_table = "review_media"
+        verbose_name = verbose_name_plural = "review media"
         constraints = [
             namespace_scope_constraint(),
             models.CheckConstraint(condition=Q(size_bytes__gte=1), name="media_size_positive"),
@@ -98,3 +99,7 @@ class ReviewMedia(NamespaceScopedModel):
                 include=["size_bytes"],
             ),
         ]
+
+    def __str__(self) -> str:
+        # Console refusal messages and change-page titles name the item: "image 7b1e40d2".
+        return f"{self.kind} {str(self.id)[:8]}"

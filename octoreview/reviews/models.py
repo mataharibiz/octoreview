@@ -17,6 +17,7 @@ SQLITE_UNIQUE_AUTHOR_SOURCE = "columns:reviews.entity_id,reviews.author_id,revie
 REVIEW_UNIQUE_CONSTRAINTS = frozenset(
     {UNIQUE_AUTHOR, UNIQUE_AUTHOR_SOURCE, SQLITE_UNIQUE_AUTHOR, SQLITE_UNIQUE_AUTHOR_SOURCE}
 )
+STR_TITLE_LENGTH = 60
 
 
 class ReviewStatus(models.TextChoices):
@@ -108,6 +109,15 @@ class Review(NamespaceScopedModel):
                 name="review_queue_ns_idx",
             ),
         ]
+
+    def __str__(self) -> str:
+        # The console's `review` columns and refusal messages name the review:
+        # "Fits perfectly (3f2a9c01)". Titles allow 200 characters and every refusal message
+        # repeats this, so it is cut at 60.
+        title = self.title or "(no title)"
+        if len(title) > STR_TITLE_LENGTH:
+            title = f"{title[:STR_TITLE_LENGTH]}…"
+        return f"{title} ({str(self.id)[:8]})"
 
 
 class ReviewRevision(models.Model):

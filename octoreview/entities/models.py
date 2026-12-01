@@ -39,6 +39,7 @@ class ApplicationSettings(models.Model):
 
     class Meta:
         db_table = "application_settings"
+        verbose_name = verbose_name_plural = "application settings"
         constraints = [
             models.UniqueConstraint(
                 fields=["tenant_id", "application_id"], name="uniq_application_settings"
@@ -81,6 +82,7 @@ class Entity(NamespaceScopedModel):
 
     class Meta:
         db_table = "entities"
+        verbose_name_plural = "entities"
         constraints = [
             namespace_scope_constraint(),
             # Split partial unique constraints (octonomy's pattern): NULL namespaces would never

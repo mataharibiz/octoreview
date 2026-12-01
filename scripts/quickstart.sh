@@ -32,12 +32,15 @@ fail() {
   exit 1
 }
 
-# request_id HEADERS: the response's X-Request-Id, or an S3-compatible store's x-amz-request-id;
-# "-" when there was no response. Any spacing after the colon.
+# request_id HEADERS: the final response's X-Request-Id, or an S3-compatible store's
+# x-amz-request-id; "-" when there was none. curl -D also writes earlier header blocks (a proxy's
+# CONNECT, 100 Continue, 103 Early Hints), so each status line starts the search over.
 request_id() {
   local id
-  id=$(awk 'tolower($0) ~ /^x-(amz-)?request-id:/ {
-    sub(/^[^:]*:[ \t]*/, ""); sub(/[ \t\r]*$/, ""); print; exit }' "$1" 2>/dev/null) || true
+  id=$(awk '/^HTTP\// { id = "" }
+    id == "" && tolower($0) ~ /^x-(amz-)?request-id:/ {
+      id = $0; sub(/^[^:]*:[ \t]*/, "", id); sub(/[ \t\r]*$/, "", id) }
+    END { print id }' "$1" 2>/dev/null) || true
   echo "${id:--}"
 }
 
@@ -71,20 +74,28 @@ field() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(
 # reason BODY CURL_ERRORS: why a signed-URL request failed, never the body or the URL, either of
 # which can carry the token or signature. One line each: curl's own error, then the code and
 # message of an API error or an S3-style XML error. A store or proxy may echo the request in
-# those, so URLs, token paths and X-Amz-* values are masked and each line is cut at 200 characters.
+# those, so after decoding XML character references and percent escapes, URLs, token paths,
+# X-Amz-* values and any long run with a digit (a signature or token however it is spelled) are
+# masked, and each line is cut at 200 characters.
 reason() {
   python3 - "$1" "$2" <<'PY'
-import json, os, re, sys
+import html, json, os, re, sys, urllib.parse
 
 
 def read(path):
     return open(path, "rb").read() if os.path.exists(path) else b""
 
 
+def opaque(match):
+    return "<masked>" if re.search(r"\d", match.group()) else match.group()
+
+
 def safe(text):
+    text = urllib.parse.unquote(html.unescape(text))
     text = re.sub(r"[A-Za-z][\w+.-]*://\S+", "<url>", text)
     text = re.sub(r"/media-(files|uploads)/[^\s\"'<>]+", r"/media-\1/<token>", text)
     text = re.sub(r"(X-Amz-[\w-]+)=[^&\s\"'<>]*", r"\1=<masked>", text, flags=re.IGNORECASE)
+    text = re.sub(r"[A-Za-z0-9_-]{20,}", opaque, text)
     text = "".join(ch if ch.isprintable() else " " for ch in text)
     return " ".join(text.split())[:200]
 

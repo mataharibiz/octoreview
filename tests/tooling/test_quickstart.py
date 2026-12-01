@@ -52,8 +52,9 @@ class FakeApi:
 
     `answers[route]` is `(status, headers, body)`, "drop" to close the connection without a
     reply, or "truncate" to send half of the usual 200 and close. A header named "_raw" is a list
-    of header lines sent as written. Routes: health, create_review, create_upload, upload_put,
-    complete, rating, review, photo, delete.
+    of header lines sent as written; "_early" is a list sent first in a 103 Early Hints block.
+    Routes: health, create_review, create_upload, upload_put, complete, rating, review, photo,
+    delete.
     """
 
     def __init__(
@@ -148,12 +149,16 @@ class FakeApi:
             request.close_connection = True
             return
         status, headers, payload = answer
+        if "_early" in headers:
+            request.send_response_only(103)
+            request._headers_buffer.extend(f"{line}\r\n".encode() for line in headers["_early"])
+            request.end_headers()
         request.send_response(status)
         headers = {"X-Request-Id": f"req-{route}", "Content-Length": str(len(payload)), **headers}
         for name, value in headers.items():
             if name == "_raw":
                 request._headers_buffer.extend(f"{line}\r\n".encode() for line in value)
-            elif value is not None:
+            elif name != "_early" and value is not None:
                 request.send_header(name, value)
         request.end_headers()
         request.wfile.write(payload)
@@ -290,9 +295,35 @@ def test_an_echoed_url_in_the_reason_is_masked(fake_api, tmp_path):
     result = run("quickstart.sh", api, tmp_path)
 
     assert result.stderr.splitlines()[1:] == [
-        "  AccessDenied: Denied <url> or /bucket/photo.png?X-Amz-Signature=<masked>&amp;x=1 retry"
+        "  AccessDenied: Denied <url> or /bucket/photo.png?X-Amz-Signature=<masked>&x=1 retry"
     ]
     assert_no_secrets(result.stderr + result.stdout)
+
+
+OPAQUE = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize(
+    ("echo", "shown"),
+    [
+        (f"X-Amz-Signature&#61;{SIGNATURE}", "X-Amz-Signature=<masked>"),
+        (f"X-Amz-Signature%3D{SIGNATURE}", "X-Amz-Signature=<masked>"),
+        (f"signature {OPAQUE} rejected", "signature <masked> rejected"),
+    ],
+)
+def test_an_encoded_or_bare_signature_in_the_reason_is_masked(fake_api, tmp_path, echo, shown):
+    api = fake_api(presigned=True)
+    api.answers["photo"] = (
+        403,
+        {"Content-Type": "application/xml"},
+        f"<Error><Code>AuthorizationQueryParametersError</Code><Message>{echo}</Message></Error>".encode(),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[1:] == [f"  AuthorizationQueryParametersError: {shown}"]
+    assert_no_secrets(result.stderr + result.stdout)
+    assert OPAQUE not in result.stderr
 
 
 def test_an_echoed_token_path_in_an_api_error_is_masked(fake_api, tmp_path):
@@ -324,6 +355,27 @@ def test_the_request_id_reads_any_header_spacing(fake_api, tmp_path, raw):
 
     assert result.stderr.splitlines()[0] == (
         "quickstart: FAILED at photo_get (HTTP 403, request id AMZ-TIGHT)"
+    )
+
+
+def test_the_request_id_comes_from_the_final_response(fake_api, tmp_path):
+    # curl -D writes the 103 block too; its id belongs to another response.
+    api = fake_api(presigned=True)
+    api.answers["photo"] = (
+        403,
+        {
+            "Content-Type": "application/xml",
+            "X-Request-Id": None,
+            "x-amz-request-id": "AMZ-FINAL",
+            "_early": ["X-Request-Id: req-early", "Link: </style.css>; rel=preload"],
+        },
+        s3_error("AccessDenied", "Request has expired"),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[0] == (
+        "quickstart: FAILED at photo_get (HTTP 403, request id AMZ-FINAL)"
     )
 
 
@@ -415,6 +467,18 @@ def test_a_401_still_prints_the_error_and_the_key_hint(fake_api, tmp_path):
     assert '"code": "invalid_api_key"' in lines[1]
     assert lines[2].startswith(f"quickstart: the key in {tmp_path / 'dev.env'} is not live on ")
     assert_no_secrets(result.stderr)
+
+
+def test_the_smoke_test_reports_an_unreachable_photo_host(fake_api, tmp_path):
+    api = fake_api(photo_base=f"http://127.0.0.1:{closed_port()}")
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    lines = result.stderr.splitlines()
+    assert lines[0] == "smoke-upload: FAILED at media_fetch (HTTP 000 from the media URL's host)"
+    assert lines[1].startswith("  curl: (7) Failed to connect to 127.0.0.1 port")
+    assert_no_secrets(result.stderr + result.stdout)
 
 
 @pytest.mark.parametrize("answer", ["drop", "truncate"])

@@ -27,7 +27,20 @@ media_id=""
 
 # Every curl starts with -q (ignore ~/.curlrc, whose `verbose` would print the Authorization header)
 # and -g (no URL globbing, whose errors print the whole URL, signature included).
-request_id() { grep -i '^x-request-id:' "$work/headers" 2>/dev/null | tr -d '\r' | cut -d' ' -f2; }
+# request_id: the final response's X-Request-Id (curl -D also writes a proxy's CONNECT block).
+request_id() {
+  awk '/^HTTP\// { id = "" }
+    id == "" && tolower($0) ~ /^x-request-id:/ {
+      id = $0; sub(/^[^:]*:[ \t]*/, "", id); sub(/[ \t\r]*$/, "", id) }
+    END { print (id == "" ? "-" : id) }' "$work/headers" 2>/dev/null || echo -
+}
+# curl_error: curl's own error for a signed-URL request, URLs masked: the URL carries the token
+# or signature.
+curl_error() {
+  if [ -s "$work/curl-error" ]; then
+    sed -E 's#[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]+#<url>#g; s/^/  /' "$work/curl-error" >&2
+  fi
+}
 
 # api STEP METHOD PATH [JSON]: the body lands in $work/body; a non-2xx fails STEP.
 api() {
@@ -97,17 +110,20 @@ put_args=(-sS -o "$work/body" -w '%{http_code}' -X PUT --data-binary "@$work/pho
 while IFS= read -r header; do
   if [ -n "$header" ]; then put_args+=(-H "$header"); fi
 done < <(field '"\n".join(f"{k}: {v}" for k, v in d["data"]["upload"]["headers"].items())')
-status=$(curl -q -g "${put_args[@]}" "$upload_url") || status=000
+status=$(curl -q -g "${put_args[@]}" "$upload_url" 2>"$work/curl-error") || status=000
 if [ "${status:0:1}" != 2 ]; then
   echo "smoke-upload: FAILED at upload_put (HTTP $status from the upload URL's host)" >&2
+  curl_error
   exit 1
 fi
 api complete POST "/reviews/$review_id/media/$media_id/complete?application_id=$app" '{}'
 api read_review GET "/reviews/$review_id?application_id=$app"
 url=$(field 'next(m["url"] for m in d["data"]["media"] if m["id"] == "'"$media_id"'")')
-status=$(curl -q -g -sS -o "$work/served.png" -w '%{http_code}' "$url") || status=000
+status=$(curl -q -g -sS -o "$work/served.png" -w '%{http_code}' "$url" 2>"$work/curl-error") ||
+  status=000
 if [ "$status" != 200 ] || ! cmp -s "$work/photo.png" "$work/served.png"; then
   echo "smoke-upload: FAILED at media_fetch (HTTP $status from the media URL's host)" >&2
+  curl_error
   exit 1
 fi
 echo "smoke-upload: ok (review, upload, complete and media fetch against $base; cleaned up)"

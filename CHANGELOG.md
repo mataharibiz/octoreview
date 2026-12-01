@@ -88,7 +88,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   more, nor part of a reply cut off mid-transfer: `scripts/smoke-upload.sh` did. URLs, token paths
   and `X-Amz-*` values a store echoes in its error are masked. Both scripts now ignore
   `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
-  `https_proxy` instead.
+  `http_proxy` or `https_proxy` instead.
 
 ## [1.0.0] - 2026-11-26
 

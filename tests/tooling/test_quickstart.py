@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -548,10 +549,12 @@ def test_a_proxys_refused_connect_names_its_request_id(
 
     result = run(script, api, tmp_path, **proxy)
 
-    assert result.stderr.splitlines()[:2] == [
-        f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id req-proxy)",
-        "  curl: (56) CONNECT tunnel failed, response 403",
-    ]
+    lines = result.stderr.splitlines()
+    assert lines[0] == (
+        f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id req-proxy)"
+    )
+    # curl's exit code for it differs between versions (56, or 7 in older ones).
+    assert re.fullmatch(r"  curl: \(\d+\) CONNECT tunnel failed, response 403", lines[1])
     assert_no_secrets(result.stderr + result.stdout)
 
 
@@ -1207,6 +1210,26 @@ def test_a_stalled_transfer_fails_its_step_at_the_time_limit(
     assert_no_secrets(result.stderr + result.stdout)
 
 
+# Every extension is spelled out: Python 3.13+ verifies with VERIFY_X509_STRICT, which refuses a CA
+# without keyUsage and a certificate without an authority key id.
+CA_CONFIG = """[req]
+distinguished_name = dn
+x509_extensions = ca
+prompt = no
+[dn]
+CN = test
+[ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+"""
+LEAF = """basicConstraints = CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+"""
+
+
 @pytest.fixture(scope="module")
 def mtls(tmp_path_factory) -> dict[str, Path]:
     """Two CAs; a server certificate (127.0.0.1, ::1) and a client certificate from the first."""
@@ -1217,15 +1240,19 @@ def mtls(tmp_path_factory) -> dict[str, Path]:
     def openssl(command: str) -> None:
         subprocess.run(["openssl", *command.split()], cwd=root, check=True, capture_output=True)
 
-    key = "-newkey rsa:2048 -nodes"
+    (root / "ca.cnf").write_text(CA_CONFIG)
+    (root / "server.ext").write_text(
+        LEAF + "extendedKeyUsage = serverAuth\nsubjectAltName = IP:127.0.0.1,IP:::1\n"
+    )
+    (root / "client.ext").write_text(LEAF + "extendedKeyUsage = clientAuth\n")
+    key = "-config ca.cnf -newkey rsa:2048 -nodes"
     for ca in ("ca", "other-ca"):
         openssl(f"req -x509 {key} -days 2 -subj /CN={ca} -keyout {ca}.key -out {ca}.pem")
-    (root / "server.ext").write_text("subjectAltName=IP:127.0.0.1,IP:::1\n")
-    for name, extra in (("server", "-extfile server.ext"), ("client", "")):
+    for name in ("server", "client"):
         openssl(f"req {key} -subj /CN={name} -keyout {name}.key -out {name}.csr")
         openssl(
             f"x509 -req -in {name}.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2"
-            f" -out {name}.pem {extra}"
+            f" -out {name}.pem -extfile {name}.ext"
         )
     return {path.name: path for path in root.iterdir()}
 
@@ -1234,6 +1261,8 @@ def mtls_context(mtls: dict[str, Path]) -> ssl.SSLContext:
     """An ingress that refuses a connection without a client certificate from the first CA."""
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=str(mtls["ca.pem"]))
     context.verify_mode = ssl.CERT_REQUIRED
+    # As Python 3.13+ verifies by default, so every Python runs the same check.
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
     context.load_cert_chain(mtls["server.pem"], mtls["server.key"])
     return context
 
@@ -1284,6 +1313,7 @@ def test_the_client_certificate_stays_off_a_store_on_another_origin(
     # A store that asks for a certificate from its own CA refuses the API's: it must not see it.
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=str(mtls["other-ca.pem"]))
     context.verify_mode = ssl.CERT_OPTIONAL
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
     context.load_cert_chain(mtls["server.pem"], mtls["server.key"])
     store = fake_api(presigned=True, tls=context)
     api = fake_api(presigned=True, photo_base=store.base, tls=mtls_context(mtls))
@@ -1359,10 +1389,12 @@ def test_an_https_proxy_with_a_private_ca_is_trusted_through_its_own_bundle(
     result = run(script, api, tmp_path, OCTOREVIEW_CURL_PROXY_CACERT=str(mtls["ca.pem"]), **proxy)
 
     # The refusal arrived over a TLS connection to the proxy that curl trusted.
-    assert result.stderr.splitlines()[:2] == [
-        f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id req-proxy)",
-        "  curl: (56) CONNECT tunnel failed, response 403",
-    ]
+    lines = result.stderr.splitlines()
+    assert lines[0] == (
+        f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id req-proxy)"
+    )
+    # curl's exit code for it differs between versions (56, or 7 in older ones).
+    assert re.fullmatch(r"  curl: \(\d+\) CONNECT tunnel failed, response 403", lines[1])
 
 
 def test_a_database_outage_names_itself_at_the_health_step(fake_api, tmp_path):

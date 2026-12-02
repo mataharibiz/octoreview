@@ -58,22 +58,23 @@ def request_id(headers: str, code: str, body: str, masked: list[str]) -> str:
     """
     if code.startswith("1"):
         return "-"
-    blocks: list[dict[str, str]] = []
+    blocks: list[tuple[str, list[str]]] = []  # (status, its request id headers in order)
     # Split on HTTP's own line ends: str.splitlines() also breaks at \x85 or \x0c inside a value.
     for raw in read(headers).split(b"\n"):
         line = raw.rstrip(b"\r").decode("latin-1")
         if line.startswith("HTTP/"):
             fields = line.split()
-            blocks.append({"status": fields[1] if len(fields) > 1 else "", "id": ""})
-        elif blocks and not blocks[-1]["id"]:
+            blocks.append((fields[1] if len(fields) > 1 else "", []))
+        elif blocks:
             match = ID_HEADER.match(line)
             if match:
                 # Spaces and tabs only: strip() would also drop \x85 and leave a clean-looking id.
-                blocks[-1]["id"] = match.group(1).strip(" \t")
-    own = [block["id"] for block in blocks if block["status"] == code]
+                blocks[-1][1].append(match.group(1).strip(" \t"))
+    own = [ids for status, ids in blocks if status == code]
     if not own:
         return "-"
-    for rid in (own[-1], *body_ids(body)):
+    # Every id header of the final block (an ingress may join two in one), then the body's.
+    for rid in (*own[-1], *body_ids(body)):
         leaks = any(secret in rid or (len(rid) >= 8 and rid in secret) for secret in masked)
         if REQUEST_ID.fullmatch(rid) and not leaks:
             return rid

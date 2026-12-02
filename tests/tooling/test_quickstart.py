@@ -525,6 +525,12 @@ def test_a_stores_own_upload_headers_go_with_the_put(fake_api, tmp_path, script)
             envelope("forbidden", "Not allowed.", "req-env"),
             "req-env",
         ),
+        # A joined X-Request-Id comes first; the store's own header in the same block still counts.
+        (
+            {"X-Request-Id": "edge-id, ingress-id", "x-amz-request-id": "AMZHDR"},
+            b"",
+            "AMZHDR",
+        ),
         # An ingress stripped the store's header: its XML error still names the request.
         (
             {"X-Request-Id": None},

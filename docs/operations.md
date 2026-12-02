@@ -57,6 +57,8 @@ API gets the PEM client certificate in `OCTOREVIEW_CURL_CERT` (curl's `--cert`,
 `FILE[:PASSWORD]`; convert a PKCS#12 bundle with `openssl pkcs12`) and its key in
 `OCTOREVIEW_CURL_KEY`; a store on another origin never gets it. curl itself reads a private CA
 bundle from `CURL_CA_BUNDLE` and a proxy from `https_proxy`: export them (in an env file too).
+An `https://` proxy with a private CA needs its bundle in `OCTOREVIEW_CURL_PROXY_CACERT`;
+`CURL_CA_BUNDLE` does not cover it.
 Run it after each deployment and from your monitoring on a schedule.
 A failed `upload_put` or `media_fetch` points at the bucket (CORS, credentials, a presign host
 the network cannot reach); `check_storage` from a pod narrows it down. The CI

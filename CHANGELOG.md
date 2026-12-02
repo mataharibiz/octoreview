@@ -106,7 +106,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credentials, `Content-Length` or a line curl would read as a file of headers). Neither script
   prints `OCTOREVIEW_BASE_URL` (it can hold a gateway's `user:password`), and both ignore
   `~/.curlrc`, whose `verbose` printed the `Authorization` header: set a proxy through
-  `http_proxy` or `https_proxy`, a CA bundle through `CURL_CA_BUNDLE`, and the PEM client
+  `http_proxy` or `https_proxy` (an `https://` proxy's private CA through
+  `OCTOREVIEW_CURL_PROXY_CACERT`), a CA bundle through `CURL_CA_BUNDLE`, and the PEM client
   certificate an mTLS ingress in front of the API asks for through `OCTOREVIEW_CURL_CERT` and
   `OCTOREVIEW_CURL_KEY` (a store on another origin never gets it).
   Every request is bounded instead of a `max-time` set there: `OCTOREVIEW_CURL_MAX_TIME`

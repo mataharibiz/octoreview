@@ -53,6 +53,19 @@ def s3_error(code: str, message: str) -> bytes:
     ).encode()
 
 
+class IPv6Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def ipv6_loopback() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6) as sock:
+            sock.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
 class FakeApi:
     """The octoreview endpoints the scripts call, with one route's answer replaceable.
 
@@ -72,6 +85,7 @@ class FakeApi:
         photo_query: str = "",
         media: str = MEDIA,
         tls: ssl.SSLContext | None = None,
+        host: str = "127.0.0.1",
     ):
         self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
         self.media = media
@@ -89,11 +103,13 @@ class FakeApi:
 
             do_POST = do_PUT = do_DELETE = do_GET
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = IPv6Server if ":" in host else ThreadingHTTPServer
+        self.server = server((host, 0), Handler)
         if tls:
             self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
         scheme = "https" if tls else "http"
-        self.base = f"{scheme}://127.0.0.1:{self.server.server_address[1]}"
+        address = f"[{host}]" if ":" in host else host
+        self.base = f"{scheme}://{address}:{self.server.server_address[1]}"
         photo_base = photo_base or self.base
         if presigned:
             self.photo_path = "/bucket/photo.png"
@@ -476,6 +492,7 @@ def test_an_interim_block_without_a_final_response_gives_no_request_id(fake_api,
 
 
 ACCEPTED = b"HTTP/1.1 200 Connection established\r\nX-Request-Id: req-proxy\r\n\r\n"
+REFUSED = b"HTTP/1.1 403 Forbidden\r\nX-Request-Id: req-proxy\r\nContent-Length: 0\r\n\r\n"
 
 
 @pytest.fixture
@@ -515,7 +532,7 @@ def test_a_proxys_connect_block_gives_no_request_id(fake_api, tmp_path, tunnel_p
 
 @pytest.mark.parametrize(
     "tunnel_proxy",
-    [b"HTTP/1.1 403 Forbidden\r\nX-Request-Id: req-proxy\r\nContent-Length: 0\r\n\r\n"],
+    [REFUSED],
     ids=["403"],
     indirect=True,
 )
@@ -1192,7 +1209,7 @@ def test_a_stalled_transfer_fails_its_step_at_the_time_limit(
 
 @pytest.fixture(scope="module")
 def mtls(tmp_path_factory) -> dict[str, Path]:
-    """Two CAs, and a server certificate for 127.0.0.1 and a client certificate from the first."""
+    """Two CAs; a server certificate (127.0.0.1, ::1) and a client certificate from the first."""
     if not shutil.which("openssl"):
         pytest.skip("needs openssl")
     root = tmp_path_factory.mktemp("mtls")
@@ -1203,7 +1220,7 @@ def mtls(tmp_path_factory) -> dict[str, Path]:
     key = "-newkey rsa:2048 -nodes"
     for ca in ("ca", "other-ca"):
         openssl(f"req -x509 {key} -days 2 -subj /CN={ca} -keyout {ca}.key -out {ca}.pem")
-    (root / "server.ext").write_text("subjectAltName=IP:127.0.0.1\n")
+    (root / "server.ext").write_text("subjectAltName=IP:127.0.0.1,IP:::1\n")
     for name, extra in (("server", "-extfile server.ext"), ("client", "")):
         openssl(f"req {key} -subj /CN={name} -keyout {name}.key -out {name}.csr")
         openssl(
@@ -1283,3 +1300,66 @@ def test_the_client_certificate_stays_off_a_store_on_another_origin(
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_the_certificate_follows_the_api_however_its_address_is_spelled(fake_api, tmp_path, mtls):
+    # The API's URLs say [::1]; the operator's base URL spells the same address in full.
+    if not ipv6_loopback():
+        pytest.skip("needs IPv6 loopback")
+    api = fake_api(tls=mtls_context(mtls), host="::1")
+    spelled = api.base.replace("[::1]", "[0:0:0:0:0:0:0:1]")
+
+    result = run(
+        "quickstart.sh",
+        api,
+        tmp_path,
+        base=spelled,
+        CURL_CA_BUNDLE=str(mtls["ca.pem"]),
+        OCTOREVIEW_CURL_CERT=str(mtls["client.pem"]),
+        OCTOREVIEW_CURL_KEY=str(mtls["client.key"]),
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.fixture
+def tls_proxy(mtls):
+    """An https:// proxy with a certificate from the test CA; it refuses every CONNECT."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(mtls["server.pem"], mtls["server.key"])
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                raw, _ = server.accept()
+                # A client that does not trust the certificate ends the handshake.
+                with raw, contextlib.suppress(OSError):
+                    with context.wrap_socket(raw, server_side=True) as conn:
+                        conn.recv(65536)
+                        conn.sendall(REFUSED)
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"https://127.0.0.1:{server.getsockname()[1]}"
+    server.close()
+
+
+@pytest.mark.parametrize(
+    ("script", "step"), [("quickstart.sh", "photo_get"), ("smoke-upload.sh", "media_fetch")]
+)
+def test_an_https_proxy_with_a_private_ca_is_trusted_through_its_own_bundle(
+    fake_api, tmp_path, mtls, tls_proxy, script, step
+):
+    # CURL_CA_BUNDLE covers the server, not the proxy: curl checks it against its built-in store.
+    api = fake_api(photo_base="https://photo.test")
+    proxy = {"https_proxy": tls_proxy, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+
+    result = run(script, api, tmp_path, OCTOREVIEW_CURL_PROXY_CACERT=str(mtls["ca.pem"]), **proxy)
+
+    # The refusal arrived over a TLS connection to the proxy that curl trusted.
+    assert result.stderr.splitlines()[:2] == [
+        f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id req-proxy)",
+        "  curl: (56) CONNECT tunnel failed, response 403",
+    ]

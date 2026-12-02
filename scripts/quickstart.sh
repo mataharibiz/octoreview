@@ -37,6 +37,11 @@ fi
 # end: a request may take OCTOREVIEW_CURL_MAX_TIME seconds (default 60), its connection 10 of
 # them.
 curl_opts=(-q -g --connect-timeout 10 --max-time "${OCTOREVIEW_CURL_MAX_TIME:-60}")
+# curl checks an https:// proxy against its built-in CA store, not CURL_CA_BUNDLE:
+# OCTOREVIEW_CURL_PROXY_CACERT names the bundle for a proxy with a private CA.
+if [ -n "${OCTOREVIEW_CURL_PROXY_CACERT:-}" ]; then
+  curl_opts+=(--proxy-cacert "$OCTOREVIEW_CURL_PROXY_CACERT")
+fi
 # A request to the API's own origin starts with "${api_opts[@]}" instead: -q drops a client
 # certificate set in ~/.curlrc too, so OCTOREVIEW_CURL_CERT (curl's --cert: a PEM file,
 # FILE[:PASSWORD]) and OCTOREVIEW_CURL_KEY give the one an mTLS ingress in front of the API asks
@@ -93,14 +98,19 @@ answered() {
     *) echo "$code" ;;
   esac
 }
-# same_origin URL: whether URL has OCTOREVIEW_BASE_URL's scheme, host and port.
+# same_origin URL: whether URL has OCTOREVIEW_BASE_URL's scheme, host and port (an IP address
+# however it is spelled: [0:0:0:0:0:0:0:1] is [::1]).
 same_origin() {
-  python3 -I -c 'import sys
+  python3 -I -c 'import ipaddress, sys
 from urllib.parse import urlsplit
 def origin(url):
     parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    return scheme, parts.hostname, parts.port or {"http": 80, "https": 443}.get(scheme)
+    scheme, host = parts.scheme.lower(), parts.hostname
+    try:
+        host = ipaddress.ip_address(host).compressed
+    except ValueError:
+        pass
+    return scheme, host, parts.port or {"http": 80, "https": 443}.get(scheme)
 sys.exit(origin(sys.argv[1]) != origin(sys.argv[2]))' "$base" "$1" 2>/dev/null
 }
 # api STEP METHOD PATH [JSON] -> the response body in $work/body; fails the step on a non-2xx.

@@ -80,6 +80,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   client drops HEAD bodies itself. Headers, `Content-Length` included, are unchanged, and
   `/api/v1` GET operations still answer HEAD with 405. A ranged HEAD on a local media file also
   closes the file when the response ends, instead of at garbage collection.
+- `scripts/quickstart.sh` (`make quickstart`, the CI `compose-quickstart` check) reports a failed
+  photo fetch or upload with that response's own request id and a one-line reason (#75): the
+  error's code and message, or "served bytes differ from the upload". It printed the previous
+  step's body instead, the review with its signed media URL, and request id `-`.
+- Both curl scripts, `scripts/quickstart.sh` and `scripts/smoke-upload.sh`, report every failed step
+  the same way, through `scripts/report.py` (found through a symlink too; a script without it stops
+  at once) (#75): the request id of the step's own final response (the error body's `request_id` or
+  `<RequestId>` when a proxy stripped or joined the header, a proxy's own when it refused the
+  tunnel, `-` when no response arrived), then curl's error and the API or store error's code,
+  message and details, one line each. They print no response body, nor part of a reply cut off
+  mid-transfer; a body that is not an error envelope, such as a gateway echoing the request, is
+  reported by its size. The key, the signed URLs read so far, token paths and `X-Amz-*` values
+  echoed in an error or a request id are masked. `scripts/smoke-upload.sh` now gives the request id
+  and the store's reason for a failed `upload_put` or `media_fetch` (it printed `HTTP <status> from
+  the upload URL's host`), names a database outage the readiness check reports at `health`, and a
+  passing run deletes what it created before it prints `cleaned up`: a failed DELETE, a media DELETE
+  the store refused (`deleting`) or a review DELETE that did not remove the review fails the run
+  (`delete_media`, `delete_review`), where an exit trap used to run them after the success line. A
+  successful reply that lacks a value a script reads, or holds `null` there (a media `url` that
+  could not be signed), fails that step.
+- The curl scripts treat what a response holds as data (#75): `scripts/smoke-upload.sh` no longer
+  evaluates the media id from a response as Python code, and curl gets only a plain http(s) URL
+  (no option, `@file` URL list or `user:password@`) and only `Content-Type` and a store's own
+  `x-amz-`, `x-goog-` or `x-ms-` upload headers, with no line break in a value (never
+  credentials, `Content-Length` or a line curl would read as a file of headers). Neither script
+  prints `OCTOREVIEW_BASE_URL` (it can hold a gateway's `user:password`), and both ignore
+  `~/.curlrc`, whose `verbose` printed the `Authorization` header: set a proxy through
+  `http_proxy` or `https_proxy` (an `https://` proxy's private CA through
+  `OCTOREVIEW_CURL_PROXY_CACERT`), a CA bundle through `CURL_CA_BUNDLE`, and the PEM client
+  certificate an mTLS ingress in front of the API asks for through `OCTOREVIEW_CURL_CERT` and
+  `OCTOREVIEW_CURL_KEY` (a store on another origin never gets it).
+  Every request is bounded instead of a `max-time` set there: `OCTOREVIEW_CURL_MAX_TIME`
+  seconds (default 60), 10 of them to connect.
 
 ## [1.0.0] - 2026-11-26
 

@@ -51,10 +51,18 @@ OCTOREVIEW_BASE_URL=https://reviews.example.com OCTOREVIEW_API_KEY=... \
 OCTOREVIEW_TENANT_ID=example OCTOREVIEW_SMOKE_APPLICATION_ID=smoke scripts/smoke-upload.sh
 ```
 
-Run it after each deployment and from your monitoring on a schedule. A failed `upload_put` or
-`media_fetch` points at the bucket (CORS, credentials, a presign host the network cannot reach);
-`check_storage` from a pod narrows it down. The CI `compose-quickstart` job runs it against the
-compose stack on both backends.
+Each request may take `OCTOREVIEW_CURL_MAX_TIME` seconds (default 60); a stalled one fails its
+step with curl's timeout. The script does not read `~/.curlrc`. An mTLS ingress in front of the
+API gets the PEM client certificate in `OCTOREVIEW_CURL_CERT` (curl's `--cert`,
+`FILE[:PASSWORD]`; convert a PKCS#12 bundle with `openssl pkcs12`) and its key in
+`OCTOREVIEW_CURL_KEY`; a store on another origin never gets it. curl itself reads a private CA
+bundle from `CURL_CA_BUNDLE` and a proxy from `https_proxy`: export them (in an env file too).
+An `https://` proxy with a private CA needs its bundle in `OCTOREVIEW_CURL_PROXY_CACERT`;
+`CURL_CA_BUNDLE` does not cover it.
+Run it after each deployment and from your monitoring on a schedule.
+A failed `upload_put` or `media_fetch` points at the bucket (CORS, credentials, a presign host
+the network cannot reach); `check_storage` from a pod narrows it down. The CI
+`compose-quickstart` job runs it against the compose stack on both backends.
 
 ## Alerts
 

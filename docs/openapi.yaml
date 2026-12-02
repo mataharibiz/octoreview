@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Octoreview API
-  version: 1.0.0
+  version: 1.1.0
   summary: Reviews, ratings and review media for any external entity.
   description: |
     Call this API from server code. Every authenticated request sends

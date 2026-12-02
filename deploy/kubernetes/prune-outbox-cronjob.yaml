@@ -36,7 +36,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: prune-outbox
-              image: ghcr.io/octoverse-id/octoreview:1.0.0
+              image: ghcr.io/octoverse-id/octoreview:1.1.0
               # `args`, not `command`: the image entrypoint still runs `manage.py check` first.
               args: ["python", "manage.py", "prune_outbox_events"]
               envFrom:

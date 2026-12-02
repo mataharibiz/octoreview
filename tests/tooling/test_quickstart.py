@@ -796,6 +796,38 @@ def test_a_long_error_word_is_reported_in_linear_time(tmp_path, word):
     assert len(result.stdout) <= 201
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="ulimit -v caps memory on Linux only")
+def test_a_large_body_is_read_only_as_far_as_needed(tmp_path):
+    # A CDN serving a big object in place of an error: the header id wins without reading it, and
+    # the reason reads at most its start.
+    headers = tmp_path / "headers"
+    headers.write_bytes(b"HTTP/1.1 403 Forbidden\r\nx-amz-request-id: AMZBIG\r\n\r\n")
+    body = tmp_path / "body"
+    with body.open("wb") as file:
+        file.truncate(256 << 20)  # sparse: 256 MiB on paper, nothing on disk
+    report = [sys.executable, "-I", str(SCRIPTS / "report.py")]
+    # 128 MiB of address space: more than Python needs, less than the body.
+    limit = "ulimit -v 131072 && exec " + " ".join(f"'{arg}'" for arg in report)
+
+    found = subprocess.run(
+        ["bash", "-c", f"{limit} request-id '{headers}' 403 '{body}'"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    reason = subprocess.run(
+        ["bash", "-c", f"{limit} reason '{body}' none"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+
+    assert found.stdout == "AMZBIG\n"
+    assert reason.stdout == f"the response is not an error envelope ({256 << 20} bytes)\n"
+
+
 def test_an_api_error_prints_its_code_message_and_details(fake_api, tmp_path):
     api = fake_api()
     details = {"rating": ["Ensure this value is less than or equal to 5."]}

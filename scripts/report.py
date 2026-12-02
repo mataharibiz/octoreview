@@ -19,7 +19,6 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 # octoreview's own request id format (octoreview/core/middleware.py); S3's ids fit it too. A
@@ -40,10 +39,20 @@ OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
 # Shorter URL parts ("api", "v1", a file name) are words, not secrets.
 SECRET_PART = 16
 LINE = 200
+# Error documents are small: a body past this is not one, and need not fit in memory.
+READ_LIMIT = 1 << 20
 
 
 def read(path: str) -> bytes:
-    return Path(path).read_bytes() if os.path.exists(path) else b""
+    """The first READ_LIMIT bytes of PATH (none when it does not exist)."""
+    if not os.path.exists(path):
+        return b""
+    with open(path, "rb") as file:
+        return file.read(READ_LIMIT)
+
+
+def size(path: str) -> int:
+    return os.path.getsize(path) if os.path.exists(path) else 0
 
 
 def request_id(headers: str, code: str, body: str, masked: list[str]) -> str:
@@ -73,12 +82,20 @@ def request_id(headers: str, code: str, body: str, masked: list[str]) -> str:
     own = [ids for status, ids in blocks if status == code]
     if not own:
         return "-"
-    # Every id header of the final block (an ingress may join two in one), then the body's.
-    for rid in (*own[-1], *body_ids(body)):
-        leaks = any(secret in rid or (len(rid) >= 8 and rid in secret) for secret in masked)
-        if REQUEST_ID.fullmatch(rid) and not leaks:
+    # Every id header of the final block (an ingress may join two in one), then the body's, read
+    # only when no header will do.
+    for rid in own[-1]:
+        if usable(rid, masked):
+            return rid
+    for rid in body_ids(body):
+        if usable(rid, masked):
             return rid
     return "-"
+
+
+def usable(rid: str, masked: list[str]) -> bool:
+    leaks = any(secret in rid or (len(rid) >= 8 and rid in secret) for secret in masked)
+    return bool(REQUEST_ID.fullmatch(rid)) and not leaks
 
 
 def body_ids(body: str) -> list[str]:
@@ -134,8 +151,11 @@ def safe(text: str, masked: list[str]) -> str:
     return " ".join(plain.split())[:LINE]
 
 
-def reasons(body: bytes, curl_error: str) -> list[str]:
-    """curl's own error, then the code and message of an API error or an S3-style XML error."""
+def reasons(body: bytes, length: int, curl_error: str) -> list[str]:
+    """curl's own error, then the code and message of an API error or an S3-style XML error.
+
+    BODY is the start of the response body, LENGTH its full size.
+    """
     lines = [curl_error] if curl_error else []
     try:
         error = json.loads(body)["error"]
@@ -150,7 +170,7 @@ def reasons(body: bytes, curl_error: str) -> list[str]:
         if code:
             lines.append(code[1] + (f": {message[1]}" if message else ""))
         elif body:
-            lines.append(f"the response is not an error envelope ({len(body)} bytes)")
+            lines.append(f"the response is not an error envelope ({length} bytes)")
         elif not curl_error:
             lines.append("no response body")
     return lines
@@ -162,7 +182,7 @@ def main(argv: list[str]) -> None:
     elif len(argv) == 4 and argv[1] == "reason":
         masked = secrets()
         curl_error = read(argv[3]).decode("utf-8", "replace").strip()
-        for line in reasons(read(argv[2]), curl_error):
+        for line in reasons(read(argv[2]), size(argv[2]), curl_error):
             print(safe(line, masked))
     else:
         sys.exit(__doc__)

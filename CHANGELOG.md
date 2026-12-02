@@ -85,7 +85,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error's code and message, or "served bytes differ from the upload". It printed the previous
   step's body instead, the review with its signed media URL, and request id `-`.
 - Both curl scripts, `scripts/quickstart.sh` and `scripts/smoke-upload.sh`, report every failed
-  step the same way, through `scripts/report.py` (#75): the request id of the step's own final
+  step the same way, through `scripts/report.py` (found through a symlink too; a script without it
+  stops at once) (#75): the request id of the step's own final
   response (the error body's `request_id` or `<RequestId>` when a proxy stripped or joined the
   header, `-` when no response arrived), then curl's error and the API or store error's code, message
   and details, one line each. They print no response body, nor part of a reply cut off

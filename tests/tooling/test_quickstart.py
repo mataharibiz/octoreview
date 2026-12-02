@@ -199,7 +199,7 @@ def fake_api():
 
 
 def run(
-    script: str, api: FakeApi, tmp_path: Path, base: str = "", **env: str
+    script: str, api: FakeApi, tmp_path: Path, base: str = "", via: Path | None = None, **env: str
 ) -> subprocess.CompletedProcess[str]:
     env_file = tmp_path / "dev.env"
     env_file.write_text(
@@ -207,7 +207,7 @@ def run(
         "OCTOREVIEW_API_KEY=ork_test_key\nOCTOREVIEW_TENANT_ID=tenant-a\n"
     )
     return subprocess.run(
-        ["bash", str(SCRIPTS / script), str(env_file)],
+        ["bash", str(via or SCRIPTS / script), str(env_file)],
         capture_output=True,
         text=True,
         env={**os.environ, "NO_PROXY": "*", "no_proxy": "*", **env},
@@ -826,6 +826,42 @@ def test_a_large_body_is_read_only_as_far_as_needed(tmp_path):
 
     assert found.stdout == "AMZBIG\n"
     assert reason.stdout == f"the response is not an error envelope ({256 << 20} bytes)\n"
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_a_script_run_through_a_symlink_still_reports(fake_api, tmp_path, script):
+    # An operator links the smoke test into PATH; the helper stays beside the real script.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "relative").symlink_to(SCRIPTS / script)
+    (bin_dir / "linked").symlink_to("relative")  # a chain, the last hop relative
+    api = fake_api()
+    api.answers["create_review"] = (
+        403,
+        {"Content-Type": "application/json"},
+        envelope("forbidden", "Not allowed.", "req-create_review"),
+    )
+
+    result = run(script, api, tmp_path, via=bin_dir / "linked")
+
+    assert result.stderr.splitlines() == [
+        f"{script[:-3]}: FAILED at create_review (HTTP 403, request id req-create_review)",
+        "  forbidden: Not allowed.",
+    ]
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_a_script_without_its_helper_stops_at_once(fake_api, tmp_path, script):
+    alone = tmp_path / script
+    alone.write_text((SCRIPTS / script).read_text())
+    api = fake_api()
+
+    result = run(script, api, tmp_path, via=alone)
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        f"{script[:-3]}: {tmp_path}/report.py is missing; run the script from its checkout"
+    ]
 
 
 def test_an_api_error_prints_its_code_message_and_details(fake_api, tmp_path):

@@ -22,7 +22,21 @@ fi
 : "${OCTOREVIEW_TENANT_ID:?set OCTOREVIEW_TENANT_ID}"
 base=${OCTOREVIEW_BASE_URL%/}
 app=${OCTOREVIEW_SMOKE_APPLICATION_ID:-smoke}
-report=$(dirname "$0")/report.py
+# The helper sits beside the real script, also when this one runs through a symlink (a loop:
+# stock macOS before 12.3 has no readlink -f). Without it every failure would lose its report.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+report=$(dirname "$self")/report.py
+if [ ! -f "$report" ]; then
+  echo "smoke-upload: $report is missing; run the script from its checkout" >&2
+  exit 1
+fi
 work=$(mktemp -d)
 review_id=""
 media_id=""

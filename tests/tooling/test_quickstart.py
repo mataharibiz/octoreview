@@ -8,6 +8,7 @@ that must never reach the output (docs/operations.md, "Token paths in logs").
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -33,8 +34,8 @@ SIGNATURE = "f00dfacesignature"
 SECRETS = (UPLOAD_TOKEN, MEDIA_TOKEN, SIGNATURE)
 
 
-def envelope(code: str, message: str, request_id: str) -> bytes:
-    error = {"code": code, "message": message, "details": {}, "request_id": request_id}
+def envelope(code: str, message: str, request_id: str, details: dict | None = None) -> bytes:
+    error = {"code": code, "message": message, "details": details or {}, "request_id": request_id}
     return json.dumps({"error": error}).encode()
 
 
@@ -51,7 +52,8 @@ class FakeApi:
     """The octoreview endpoints the scripts call, with one route's answer replaceable.
 
     `answers[route]` is `(status, headers, body)`, "drop" to close the connection without a
-    reply, or "truncate" to send half of the usual 200 and close. A header named "_raw" is a list
+    reply, "hints" to send only a 103 Early Hints block and close, or "truncate" to send half of
+    the usual 200 and close. A header named "_raw" is a list
     of header lines sent as written; "_early" is a list sent first in a 103 Early Hints block.
     Routes: health, create_review, create_upload, upload_put, complete, rating, review, photo,
     delete.
@@ -136,6 +138,12 @@ class FakeApi:
             self.uploaded = body
         answer = self.answers.get(route) or self.default(route)
         if answer == "drop":
+            request.close_connection = True
+            return
+        if answer == "hints":
+            request.send_response_only(103)
+            request.send_header("X-Request-Id", "req-early")
+            request.end_headers()
             request.close_connection = True
             return
         if answer == "truncate":
@@ -326,6 +334,41 @@ def test_an_encoded_or_bare_signature_in_the_reason_is_masked(fake_api, tmp_path
     assert OPAQUE not in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("route", "echo", "shown"),
+    [
+        ("photo", f"signature {SIGNATURE} rejected", "signature <masked> rejected"),
+        ("upload_put", f"token {UPLOAD_TOKEN} rejected", "token <masked> rejected"),
+    ],
+)
+def test_a_signed_urls_own_values_are_masked_wherever_echoed(
+    fake_api, tmp_path, route, echo, shown
+):
+    # Too short for the long-run rule: only knowing the URL the step called catches them.
+    api = fake_api(presigned=True)
+    body = f"<Error><Code>AccessDenied</Code><Message>{echo}</Message></Error>"
+    api.answers[route] = (403, {}, body.encode())
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[1:] == [f"  AccessDenied: {shown}"]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_a_reason_nested_past_decoding_is_not_printed(fake_api, tmp_path):
+    api = fake_api(presigned=True)
+    nested = "%" + "25" * 6 + "41"
+    api.answers["photo"] = (
+        403,
+        {},
+        f"<Error><Code>AccessDenied</Code><Message>{nested}</Message></Error>".encode(),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[1:] == ["  the reason is encoded too deeply to print"]
+
+
 def test_an_echoed_token_path_in_an_api_error_is_masked(fake_api, tmp_path):
     api = fake_api()
     api.answers["photo"] = (
@@ -379,6 +422,71 @@ def test_the_request_id_comes_from_the_final_response(fake_api, tmp_path):
     )
 
 
+def test_an_interim_block_without_a_final_response_gives_no_request_id(fake_api, tmp_path):
+    # The 103's id belongs to no response the step got.
+    api = fake_api()
+    api.answers["photo"] = "hints"
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[0] == (
+        "quickstart: FAILED at photo_get (HTTP 000, request id -)"
+    )
+
+
+@pytest.fixture
+def tunnel_proxy():
+    """A proxy that accepts CONNECT with its own request id, then hangs up before TLS."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+
+    def serve() -> None:
+        with contextlib.suppress(OSError):
+            while True:
+                conn, _ = server.accept()
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(
+                        b"HTTP/1.1 200 Connection established\r\nX-Request-Id: req-proxy\r\n\r\n"
+                    )
+                    conn.recv(65536)
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"http://127.0.0.1:{server.getsockname()[1]}"
+    server.close()
+
+
+def test_a_proxys_connect_block_gives_no_request_id(fake_api, tmp_path, tunnel_proxy):
+    api = fake_api(photo_base="https://photo.test")
+    proxy = {"https_proxy": tunnel_proxy, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+
+    result = run("quickstart.sh", api, tmp_path, **proxy)
+
+    lines = result.stderr.splitlines()
+    assert lines[0] == "quickstart: FAILED at photo_get (HTTP 000, request id -)"
+    assert lines[1].startswith("  curl: (35)")
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+@pytest.mark.parametrize(
+    "value", ["https://photo.test/x?X-Amz-Signature=abc", "/api/v1/media-files/abc", "a b"]
+)
+def test_a_request_id_that_is_not_an_id_is_not_printed(fake_api, tmp_path, value):
+    api = fake_api(presigned=True)
+    api.answers["photo"] = (
+        403,
+        {"X-Request-Id": None, "x-amz-request-id": value},
+        s3_error("AccessDenied", "Request has expired"),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[0] == (
+        "quickstart: FAILED at photo_get (HTTP 403, request id -)"
+    )
+
+
 def test_a_url_with_brackets_is_fetched_as_written(fake_api, tmp_path):
     # Without -g curl would glob "[" and print the whole URL, signature included, in its error.
     api = fake_api(presigned=True, photo_query="&x-id=[1")
@@ -403,7 +511,8 @@ def test_a_verbose_curlrc_does_not_print_the_key(fake_api, tmp_path, script):
     assert_no_secrets(result.stderr)
 
 
-def test_a_refused_upload_prints_the_stores_reason_only(fake_api, tmp_path):
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_a_refused_upload_prints_the_stores_reason_only(fake_api, tmp_path, script):
     api = fake_api()
     api.answers["upload_put"] = (
         403,
@@ -411,11 +520,11 @@ def test_a_refused_upload_prints_the_stores_reason_only(fake_api, tmp_path):
         s3_error("SignatureDoesNotMatch", "The request signature we calculated does not match."),
     )
 
-    result = run("quickstart.sh", api, tmp_path)
+    result = run(script, api, tmp_path)
 
     assert result.returncode == 1
     assert result.stderr.splitlines() == [
-        "quickstart: FAILED at upload_put (HTTP 403, request id AMZPUT)",
+        f"{script[:-3]}: FAILED at upload_put (HTTP 403, request id AMZPUT)",
         "  SignatureDoesNotMatch: The request signature we calculated does not match.",
     ]
     assert_no_secrets(result.stderr + result.stdout)
@@ -430,8 +539,9 @@ def test_a_cut_off_reply_prints_none_of_it(fake_api, tmp_path):
 
     assert result.returncode == 1
     lines = result.stderr.splitlines()
-    assert lines[0].startswith("curl: (18)")
-    assert lines[1:] == ["quickstart: FAILED at review (HTTP 000, request id req-review)"]
+    assert lines[0] == "quickstart: FAILED at review (HTTP 000, request id req-review)"
+    assert lines[1].startswith("  curl: (18)")
+    assert len(lines) == 2
     assert_no_secrets(result.stderr + result.stdout)
 
 
@@ -444,8 +554,9 @@ def test_a_step_without_a_reply_prints_no_earlier_response(fake_api, tmp_path):
 
     assert result.returncode == 1
     lines = result.stderr.splitlines()
-    assert lines[0].startswith("curl: (52)")
-    assert lines[1:] == ["quickstart: FAILED at rating (HTTP 000, request id -)"]
+    assert lines[0] == "quickstart: FAILED at rating (HTTP 000, request id -)"
+    assert lines[1].startswith("  curl: (52)")
+    assert len(lines) == 2
     assert_no_secrets(result.stderr + result.stdout)
 
 
@@ -454,19 +565,78 @@ def test_a_401_still_prints_the_error_and_the_key_hint(fake_api, tmp_path):
     api.answers["create_review"] = (
         401,
         {"Content-Type": "application/json"},
-        envelope("invalid_api_key", "The API key is not valid.", "req-create_review"),
+        envelope("invalid_api_key", "Bearer ork_test_key is not valid.", "req-create_review"),
     )
 
     result = run("quickstart.sh", api, tmp_path)
 
     assert result.returncode == 1
     lines = result.stderr.splitlines()
-    assert lines[0] == (
-        "quickstart: FAILED at create_review (HTTP 401, request id req-create_review)"
-    )
-    assert '"code": "invalid_api_key"' in lines[1]
+    assert lines[:2] == [
+        "quickstart: FAILED at create_review (HTTP 401, request id req-create_review)",
+        "  invalid_api_key: Bearer <masked> is not valid.",
+    ]
     assert lines[2].startswith(f"quickstart: the key in {tmp_path / 'dev.env'} is not live on ")
     assert_no_secrets(result.stderr)
+
+
+def test_an_api_error_prints_its_code_message_and_details(fake_api, tmp_path):
+    api = fake_api()
+    details = {"rating": ["Ensure this value is less than or equal to 5."]}
+    api.answers["create_review"] = (
+        400,
+        {"Content-Type": "application/json"},
+        envelope("validation_error", "Invalid input.", "req-create_review", details),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines() == [
+        "quickstart: FAILED at create_review (HTTP 400, request id req-create_review)",
+        "  validation_error: Invalid input.",
+        f"  details: {json.dumps(details)}",
+    ]
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_an_api_reply_that_is_not_an_error_envelope_is_not_printed(fake_api, tmp_path, script):
+    # A gateway in front of the API that echoes the request, Authorization header included.
+    api = fake_api()
+    echo = b"POST /api/v1/reviews\nAuthorization: Bearer ork_test_key\n"
+    api.answers["create_review"] = (502, {"Content-Type": "text/plain"}, echo)
+
+    result = run(script, api, tmp_path)
+
+    assert result.stderr.splitlines() == [
+        f"{script[:-3]}: FAILED at create_review (HTTP 502, request id req-create_review)",
+        f"  the response is not an error envelope ({len(echo)} bytes)",
+    ]
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+def test_a_success_without_the_expected_value_names_its_step(fake_api, tmp_path):
+    api = fake_api()
+    api.answers["review"] = (200, {}, json.dumps({"data": {"id": REVIEW, "media": []}}).encode())
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines() == [
+        "quickstart: FAILED at review (HTTP 200, request id req-review)",
+        '  the response has no d["data"]["media"][0]["url"]',
+    ]
+
+
+def test_the_smoke_test_names_a_success_without_the_upload_headers(fake_api, tmp_path):
+    api = fake_api()
+    upload = {"media": {"id": MEDIA}, "upload": {"url": f"{api.base}/x"}}
+    api.answers["create_upload"] = (201, {}, json.dumps({"data": upload}).encode())
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines()[0] == (
+        "smoke-upload: FAILED at create_upload (HTTP 201, request id req-create_upload)"
+    )
 
 
 def test_the_smoke_test_reports_an_unreachable_photo_host(fake_api, tmp_path):
@@ -476,7 +646,7 @@ def test_the_smoke_test_reports_an_unreachable_photo_host(fake_api, tmp_path):
 
     assert result.returncode == 1
     lines = result.stderr.splitlines()
-    assert lines[0] == "smoke-upload: FAILED at media_fetch (HTTP 000 from the media URL's host)"
+    assert lines[0] == "smoke-upload: FAILED at media_fetch (HTTP 000, request id -)"
     assert lines[1].startswith("  curl: (7) Failed to connect to 127.0.0.1 port")
     assert_no_secrets(result.stderr + result.stdout)
 

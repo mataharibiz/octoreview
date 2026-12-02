@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Smoke-test a deployed instance (docs/spec.md section 16; docs/operations.md "Smoke test"):
 # health, create review, upload intent, PUT, complete, then fetch the media URL and compare the
-# bytes. It deletes what it creates (the media item, then the review), names the failed step and
-# its request id, and never prints the key.
+# bytes. It deletes what it creates (the media item, then the review), and names the failed step,
+# its request id and a one-line reason (scripts/report.py), never a response or a URL: they can
+# carry a token, a signature or, echoed by a proxy, the key.
 #
 # Environment:
 #   OCTOREVIEW_BASE_URL         the server, e.g. https://reviews.example.com
@@ -21,28 +22,33 @@ fi
 : "${OCTOREVIEW_TENANT_ID:?set OCTOREVIEW_TENANT_ID}"
 base=${OCTOREVIEW_BASE_URL%/}
 app=${OCTOREVIEW_SMOKE_APPLICATION_ID:-smoke}
+report=$(dirname "$0")/report.py
 work=$(mktemp -d)
 review_id=""
 media_id=""
 
 # Every curl starts with -q (ignore ~/.curlrc, whose `verbose` would print the Authorization header)
 # and -g (no URL globbing, whose errors print the whole URL, signature included).
-# request_id: the final response's X-Request-Id (curl -D also writes a proxy's CONNECT block).
-request_id() {
-  awk '/^HTTP\// { id = "" }
-    id == "" && tolower($0) ~ /^x-request-id:/ {
-      id = $0; sub(/^[^:]*:[ \t]*/, "", id); sub(/[ \t\r]*$/, "", id) }
-    END { print (id == "" ? "-" : id) }' "$work/headers" 2>/dev/null || echo -
-}
-# curl_error: curl's own error for a signed-URL request, URLs masked: the URL carries the token
-# or signature.
-curl_error() {
-  if [ -s "$work/curl-error" ]; then
-    sed -E 's#[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]+#<url>#g; s/^/  /' "$work/curl-error" >&2
+
+# fail STEP STATUS REQUEST_ID [REASON_FILE]: names the step and its response's request id, prints
+# REASON_FILE indented, and exits.
+fail() {
+  echo "smoke-upload: FAILED at $1 (HTTP $2, request id $3)" >&2
+  if [ -s "${4:-}" ]; then
+    awk '{ print "  " $0 }' "$4" >&2 || true
   fi
+  exit 1
+}
+# request_id HEADERS CODE: the X-Request-Id (or a store's x-amz-request-id) of the response curl
+# reported as CODE, or "-".
+request_id() { python3 -I "$report" request-id "$1" "$2" 2>/dev/null || echo -; }
+# reason BODY CURL_ERRORS [URL]: why the step failed, one masked line per cause, into stdout.
+reason() {
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" || true
 }
 
-# api STEP METHOD PATH [JSON]: the body lands in $work/body; a non-2xx fails STEP.
+# api STEP METHOD PATH [JSON]: the body lands in $work/body; a non-2xx fails STEP. last_step and
+# last_code name the response for `field`.
 api() {
   local step=$1 method=$2 path=$3 data=${4:-} status
   local args=(-sS -o "$work/body" -D "$work/headers" -w '%{http_code}' -X "$method"
@@ -50,22 +56,49 @@ api() {
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
   # A connection error leaves curl's -o file as it was, and the last step's body can hold a signed
   # URL (docs/operations.md, "Token paths in logs"): clear it first.
-  rm -f "$work/body" "$work/headers"
-  if ! status=$(curl -q -g "${args[@]}" "$base/api/v1$path"); then
+  rm -f "$work/body" "$work/headers" "$work/curl-error"
+  last_step=$step
+  if last_code=$(curl -q -g "${args[@]}" "$base/api/v1$path" 2>"$work/curl-error"); then
+    status=$last_code
+  else
     # The transfer failed. What curl wrote may be part of a good response that carries a signed
     # URL, so none of it prints.
     status=000
     rm -f "$work/body"
   fi
   if [ "${status:0:1}" != 2 ]; then
-    echo "smoke-upload: FAILED at $step (HTTP $status, request id $(request_id))" >&2
-    sed -e 's/^/  /' "$work/body" >&2 2>/dev/null || true
-    exit 1
+    reason "$work/body" "$work/curl-error" >"$work/reason"
+    fail "$step" "$status" "$(request_id "$work/headers" "$last_code")" "$work/reason"
   fi
 }
+# field EXPR: EXPR over the last API response (d); a response without it fails that step.
 field() {
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' \
-    "$work/body" "$1"
+  if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' \
+    "$work/body" "$1" 2>/dev/null; then
+    echo "the response has no $1" >"$work/reason"
+    fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+  fi
+}
+# signed STEP OUT URL CURL_ARGS...: a request to a signed URL (the upload or the media), its body in
+# OUT, its status in $signed_status and its request id in $signed_id. A non-2xx fails STEP with a
+# reason; neither the URL nor the body prints.
+signed() {
+  local step=$1 out=$2 url=$3 code
+  shift 3
+  rm -f "$out" "$work/signed-headers" "$work/curl-error"
+  # ${1+"$@"}: the fetch passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
+  if code=$(curl -q -g -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
+    ${1+"$@"} "$url" 2>"$work/curl-error"); then
+    signed_status=$code
+  else
+    signed_status=000
+    rm -f "$out"
+  fi
+  signed_id=$(request_id "$work/signed-headers" "$code")
+  if [ "${signed_status:0:1}" != 2 ]; then
+    reason "$out" "$work/curl-error" "$url" >"$work/reason"
+    fail "$step" "$signed_status" "$signed_id" "$work/reason"
+  fi
 }
 
 cleanup() {
@@ -105,25 +138,27 @@ api create_upload POST "/reviews/$review_id/media?application_id=$app" \
   "{\"kind\": \"image\", \"content_type\": \"image/png\", \"size_bytes\": $size}"
 media_id=$(field 'd["data"]["media"]["id"]')
 upload_url=$(field 'd["data"]["upload"]["url"]')
-put_args=(-sS -o "$work/body" -w '%{http_code}' -X PUT --data-binary "@$work/photo.png")
-# A read loop for bash 3.2 (stock macOS); put_args is never empty, so set -u holds on bash < 4.4.
+put_args=(-X PUT --data-binary "@$work/photo.png")
+# Through a file, so a response without the headers fails create_upload, then a read loop for
+# bash 3.2 (stock macOS); put_args is never empty, so set -u holds on bash < 4.4.
+field '"\n".join(f"{k}: {v}" for k, v in d["data"]["upload"]["headers"].items())' \
+  >"$work/put-headers"
 while IFS= read -r header; do
   if [ -n "$header" ]; then put_args+=(-H "$header"); fi
-done < <(field '"\n".join(f"{k}: {v}" for k, v in d["data"]["upload"]["headers"].items())')
-status=$(curl -q -g "${put_args[@]}" "$upload_url" 2>"$work/curl-error") || status=000
-if [ "${status:0:1}" != 2 ]; then
-  echo "smoke-upload: FAILED at upload_put (HTTP $status from the upload URL's host)" >&2
-  curl_error
-  exit 1
-fi
+done <"$work/put-headers"
+signed upload_put "$work/put-response" "$upload_url" "${put_args[@]}"
 api complete POST "/reviews/$review_id/media/$media_id/complete?application_id=$app" '{}'
 api read_review GET "/reviews/$review_id?application_id=$app"
 url=$(field 'next(m["url"] for m in d["data"]["media"] if m["id"] == "'"$media_id"'")')
-status=$(curl -q -g -sS -o "$work/served.png" -w '%{http_code}' "$url" 2>"$work/curl-error") ||
-  status=000
-if [ "$status" != 200 ] || ! cmp -s "$work/photo.png" "$work/served.png"; then
-  echo "smoke-upload: FAILED at media_fetch (HTTP $status from the media URL's host)" >&2
-  curl_error
-  exit 1
+signed media_fetch "$work/served.png" "$url"
+problem=""
+if [ "$signed_status" != 200 ]; then
+  problem="expected HTTP 200 with the photo"
+elif ! cmp -s "$work/photo.png" "$work/served.png"; then
+  problem="served bytes differ from the upload"
+fi
+if [ -n "$problem" ]; then
+  echo "$problem" >"$work/reason"
+  fail media_fetch "$signed_status" "$signed_id" "$work/reason"
 fi
 echo "smoke-upload: ok (review, upload, complete and media fetch against $base; cleaned up)"

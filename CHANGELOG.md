@@ -83,12 +83,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scripts/quickstart.sh` (`make quickstart`, the CI `compose-quickstart` check) reports a failed
   photo fetch or upload with that response's own request id and a one-line reason (#75): the
   error's code and message, or "served bytes differ from the upload". It printed the previous
-  step's body instead, the review with its signed media URL, and request id `-`. A step that gets
-  no reply now names itself (HTTP 000). Neither curl script prints an earlier step's response any
-  more, nor part of a reply cut off mid-transfer: `scripts/smoke-upload.sh` did. URLs, token paths
-  and `X-Amz-*` values a store echoes in its error are masked. Both scripts now ignore
-  `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
-  `http_proxy` or `https_proxy` instead.
+  step's body instead, the review with its signed media URL, and request id `-`. Both curl scripts
+  now report every failed step the same way, through `scripts/report.py`: the request id of the
+  step's own final response (`-` when none arrived), then curl's error and the API or store
+  error's code, message and details, one line each. They print no response body any more, nor
+  part of a reply cut off mid-transfer; a body that is not an error envelope, such as a gateway
+  echoing the request, is reported by its size. The key, the URL the step called, token paths and
+  `X-Amz-*` values echoed in an error are masked. `scripts/smoke-upload.sh` now gives the request
+  id and the store's reason for a failed `upload_put` or `media_fetch` (it printed
+  `HTTP <status> from the upload URL's host`), and both scripts name the step whose successful
+  reply lacks a value they read. Both now ignore `~/.curlrc`, whose `verbose` printed the
+  `Authorization` header; set a proxy through `http_proxy` or `https_proxy` instead.
 
 ## [1.0.0] - 2026-11-26
 

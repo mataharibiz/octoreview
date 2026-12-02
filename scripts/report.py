@@ -1,0 +1,136 @@
+"""Failure reports for the curl scripts, scripts/quickstart.sh and scripts/smoke-upload.sh.
+
+A failed step prints its own response's request id and a short reason, never the response or a
+URL: a response or a curl error can carry the API key (a proxy may echo the request), an upload
+or media token, or a presigned signature (docs/operations.md, "Token paths in logs").
+
+    report.py request-id HEADERS CODE   the request id of the response curl reported as CODE
+    report.py reason BODY CURL_ERRORS   one masked line per cause
+
+`reason` also masks every value listed in the REPORT_SECRETS environment variable, one per line
+(the API key, the signed URL the step called, whose long path segments and query values it masks
+on their own too).
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+# octoreview's own request id format (octoreview/core/middleware.py); S3's ids fit it too. A
+# header value outside it (a URL, a path, control characters) is not printed.
+REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
+ID_HEADER = re.compile(r"x-(?:amz-)?request-id:[ \t]*(.*)", re.IGNORECASE)
+URL = re.compile(r"[A-Za-z][\w+.-]*://\S+")
+TOKEN_PATH = re.compile(r"/media-(files|uploads)/[^\s\"'<>]+")
+AMZ_VALUE = re.compile(r"(X-Amz-[\w-]+)=[^&\s\"'<>]*", re.IGNORECASE)
+# A token or signature however it is spelled: a long run with a digit in it.
+OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
+# Shorter URL parts ("api", "v1", a file name) are words, not secrets.
+SECRET_PART = 16
+LINE = 200
+
+
+def read(path: str) -> bytes:
+    return Path(path).read_bytes() if os.path.exists(path) else b""
+
+
+def request_id(headers: str, code: str) -> str:
+    """The id of the response curl reported as CODE, or "-".
+
+    curl -D writes every header block it read: a proxy's CONNECT answer, 100 Continue, 103 Early
+    Hints, then the response. The step's own block is the last one with CODE. There is none when
+    the transfer died before a final response: curl then reports 000, or the 1xx it last read.
+    """
+    if code.startswith("1"):
+        return "-"
+    blocks: list[dict[str, str]] = []
+    for line in read(headers).decode("latin-1").splitlines():
+        if line.startswith("HTTP/"):
+            fields = line.split()
+            blocks.append({"status": fields[1] if len(fields) > 1 else "", "id": ""})
+        elif blocks and not blocks[-1]["id"]:
+            match = ID_HEADER.match(line)
+            if match:
+                blocks[-1]["id"] = match.group(1).strip()
+    own = [block["id"] for block in blocks if block["status"] == code]
+    return own[-1] if own and REQUEST_ID.fullmatch(own[-1]) else "-"
+
+
+def decoded(text: str) -> str | None:
+    """TEXT without XML character references or percent escapes, however deeply nested."""
+    for _ in range(5):
+        plain = unquote(html.unescape(text))
+        if plain == text:
+            return text
+        text = plain
+    return None
+
+
+def secrets() -> list[str]:
+    values = []
+    for value in os.environ.get("REPORT_SECRETS", "").splitlines():
+        url = urlsplit(value)
+        if url.scheme and url.netloc:
+            parts = url.path.split("/") + [v for _, v in parse_qsl(url.query, True)]
+            values += [part for part in parts if len(part) >= SECRET_PART]
+        values.append(value)
+    plain = {decoded(value) or value for value in values if value}
+    # Longest first, so a value inside another is not masked half-way.
+    return sorted(plain, key=len, reverse=True)
+
+
+def safe(text: str, masked: list[str]) -> str:
+    plain = decoded(text)
+    if plain is None:
+        return "the reason is encoded too deeply to print"
+    plain = URL.sub("<url>", plain)
+    plain = TOKEN_PATH.sub(r"/media-\1/<token>", plain)
+    plain = AMZ_VALUE.sub(r"\1=<masked>", plain)
+    for secret in masked:
+        plain = plain.replace(secret, "<masked>")
+    plain = OPAQUE.sub(lambda run: "<masked>" if re.search(r"\d", run[0]) else run[0], plain)
+    plain = "".join(ch if ch.isprintable() else " " for ch in plain)
+    return " ".join(plain.split())[:LINE]
+
+
+def reasons(body: bytes, curl_error: str) -> list[str]:
+    """curl's own error, then the code and message of an API error or an S3-style XML error."""
+    lines = [curl_error] if curl_error else []
+    try:
+        error = json.loads(body)["error"]
+        lines.append(f"{error['code']}: {error['message']}")
+        if error.get("details"):
+            lines.append(f"details: {json.dumps(error['details'], sort_keys=True)}")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        text = body.decode("utf-8", "replace")
+        code = re.search(r"<Code>([^<]{1,64})</Code>", text)
+        message = re.search(r"<Message>([^<]{1,500})</Message>", text)
+        if code:
+            lines.append(code[1] + (f": {message[1]}" if message else ""))
+        elif body:
+            lines.append(f"the response is not an error envelope ({len(body)} bytes)")
+        elif not curl_error:
+            lines.append("no response body")
+    return lines
+
+
+def main(argv: list[str]) -> None:
+    if len(argv) == 4 and argv[1] == "request-id":
+        print(request_id(argv[2], argv[3]))
+    elif len(argv) == 4 and argv[1] == "reason":
+        masked = secrets()
+        curl_error = read(argv[3]).decode("utf-8", "replace").strip()
+        for line in reasons(read(argv[2]), curl_error):
+            print(safe(line, masked))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

@@ -33,7 +33,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/octoverse-id/octoreview:1.0.0
+          image: ghcr.io/octoverse-id/octoreview:1.1.0
           # `args`, not `command`: the image entrypoint still runs `manage.py check` first.
           args: ["python", "manage.py", "migrate", "--noinput"]
           envFrom:

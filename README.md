@@ -90,7 +90,7 @@ To skip the build, start the published image instead of `make up` (12 seconds he
 image is pulled):
 
 ```sh
-OCTOREVIEW_IMAGE=ghcr.io/octoverse-id/octoreview:1.0.0 docker compose up -d --wait --no-build
+OCTOREVIEW_IMAGE=ghcr.io/octoverse-id/octoreview:1.1.0 docker compose up -d --wait --no-build
 make dev-env     # copies .octoreview-dev.env out of the stack
 make quickstart
 ```
@@ -242,7 +242,7 @@ rm -rf db.sqlite3 var/media .octoreview-dev.env
 The image is published to the GitHub Container Registry:
 
 ```sh
-docker pull ghcr.io/octoverse-id/octoreview:1.0.0
+docker pull ghcr.io/octoverse-id/octoreview:1.1.0
 ```
 
 | Tag | Use |
@@ -260,7 +260,7 @@ Use the `deploy/` files of the release tag that matches the image, because `depl
 can carry a release candidate's tag:
 
 ```sh
-git clone --depth 1 --branch v1.0.0 https://github.com/octoverse-id/octoreview.git
+git clone --depth 1 --branch v1.1.0 https://github.com/octoverse-id/octoreview.git
 cd octoreview
 cp deploy/.env.production.example deploy/docker/.env && chmod 600 deploy/docker/.env
 ```

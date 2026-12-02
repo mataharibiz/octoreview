@@ -41,7 +41,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: octoreview
-          image: ghcr.io/octoverse-id/octoreview:1.0.0
+          image: ghcr.io/octoverse-id/octoreview:1.1.0
           ports:
             - name: http
               containerPort: 8000

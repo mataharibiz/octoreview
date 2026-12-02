@@ -95,6 +95,14 @@ signed() {
   local step=$1 out=$2 url=$3 code
   shift 3
   rm -f "$out" "$work/signed-headers" "$work/curl-error"
+  # Only http(s): curl 8.13+ reads `--url @FILE` as a list of URLs (@- waits on stdin).
+  case $url in
+    [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*) ;;
+    *)
+      echo "the URL from the API is not an http(s) URL" >"$work/reason"
+      fail "$step" 000 - "$work/reason"
+      ;;
+  esac
   # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the fetch passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
   if code=$(curl -q -g -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
@@ -113,14 +121,14 @@ signed() {
 
 cleanup() {
   status=$?
-  # Best effort, and quiet: the run's own verdict is what matters.
+  # Best effort, and quiet (-s without -S): the run's own verdict is what matters.
   if [ -n "$media_id" ]; then
-    curl -q -g -sS -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
+    curl -q -g -s -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
       -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id/media/$media_id?application_id=$app" || true
   fi
   if [ -n "$review_id" ]; then
-    curl -q -g -sS -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
+    curl -q -g -s -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
       -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id?application_id=$app" || true
   fi

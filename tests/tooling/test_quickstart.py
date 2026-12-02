@@ -206,6 +206,7 @@ def run(script: str, api: FakeApi, tmp_path: Path, **env: str) -> subprocess.Com
         text=True,
         env={**os.environ, "NO_PROXY": "*", "no_proxy": "*", **env},
         cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
         timeout=60,
         check=False,
     )
@@ -691,6 +692,35 @@ def test_tags_in_a_page_that_is_not_an_error_document_are_not_printed(fake_api, 
     assert result.stderr.splitlines()[1:] == [
         f"  the response is not an error envelope ({len(page)} bytes)"
     ]
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+@pytest.mark.parametrize("url", ["@-", "file:///etc/hostname", "-K/dev/null"])
+def test_only_an_http_url_from_a_response_reaches_curl(fake_api, tmp_path, script, url):
+    # curl 8.13+ reads `--url @FILE` as a list of URLs; other schemes are not the API's.
+    api = fake_api()
+    upload = {"media": {"id": MEDIA}, "upload": {"url": url, "headers": {}}}
+    api.answers["create_upload"] = (201, {}, json.dumps({"data": upload}).encode())
+
+    result = run(script, api, tmp_path)
+
+    assert result.stderr.splitlines() == [
+        f"{script[:-3]}: FAILED at upload_put (HTTP 000, request id -)",
+        "  the URL from the API is not an http(s) URL",
+    ]
+
+
+def test_the_smoke_cleanup_adds_nothing_to_the_report(fake_api, tmp_path):
+    # The API goes away mid-run: the cleanup DELETEs fail too, quietly.
+    api = fake_api()
+    api.answers["review"] = api.answers["delete"] = "drop"
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    lines = result.stderr.splitlines()
+    assert lines[0] == "smoke-upload: FAILED at read_review (HTTP 000, request id -)"
+    assert lines[1].startswith("  curl: (52)")
+    assert len(lines) == 2
 
 
 def test_a_malformed_signed_url_still_gets_a_clean_report(fake_api, tmp_path):

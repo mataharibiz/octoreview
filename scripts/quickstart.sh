@@ -98,6 +98,14 @@ signed() {
   local step=$1 out=$2 url=$3 code
   shift 3
   rm -f "$out" "$work/signed-headers" "$work/curl-error"
+  # Only http(s): curl 8.13+ reads `--url @FILE` as a list of URLs (@- waits on stdin).
+  case $url in
+    [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*) ;;
+    *)
+      echo "the URL from the API is not an http(s) URL" >"$work/reason"
+      fail "$step" 000 - "$work/reason"
+      ;;
+  esac
   # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the photo passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
   # curl's own errors go through `reason` too: some name the URL.

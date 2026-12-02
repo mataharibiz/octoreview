@@ -13,11 +13,11 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
-from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -71,12 +71,11 @@ class FakeApi:
         photo_base: str | None = None,
         photo_query: str = "",
         media: str = MEDIA,
+        tls: ssl.SSLContext | None = None,
     ):
         self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
         self.media = media
         self.uploaded = b""
-        # The last request's headers on each route.
-        self.request_headers: dict[str, Message] = {}
         # Set by close: a stalled answer then lets its connection go.
         self.released = threading.Event()
         api = self
@@ -91,7 +90,10 @@ class FakeApi:
             do_POST = do_PUT = do_DELETE = do_GET
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        if tls:
+            self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
+        scheme = "https" if tls else "http"
+        self.base = f"{scheme}://127.0.0.1:{self.server.server_address[1]}"
         photo_base = photo_base or self.base
         if presigned:
             self.photo_path = "/bucket/photo.png"
@@ -155,7 +157,6 @@ class FakeApi:
         length = int(request.headers.get("Content-Length") or 0)
         body = request.rfile.read(length) if length else b""
         route = self.route(request.command, request.path.split("?")[0])
-        self.request_headers[route] = request.headers
         if route == "upload_put":
             self.uploaded = body
         answer = self.answers.get(route) or self.default(route)
@@ -1161,67 +1162,103 @@ def test_a_stalled_transfer_fails_its_step_at_the_time_limit(
     assert_no_secrets(result.stderr + result.stdout)
 
 
-QUICKSTART_ROUTES = {"create_review", "create_upload", "upload_put", "complete", "rating", "review"}
-SMOKE_ROUTES = {"health", "create_review", "create_upload", "upload_put", "complete", "review"}
+@pytest.fixture(scope="module")
+def mtls(tmp_path_factory) -> dict[str, Path]:
+    """A CA, a server certificate for 127.0.0.1 and a client certificate, all from that CA."""
+    if not shutil.which("openssl"):
+        pytest.skip("needs openssl")
+    root = tmp_path_factory.mktemp("mtls")
+    files = {name: root / name for name in ("ca.pem", "ca.key", "server.pem", "server.key")}
+    files |= {"client.pem": root / "client.pem", "client.key": root / "client.key"}
 
+    def openssl(*args: str) -> None:
+        subprocess.run(["openssl", *args], cwd=root, check=True, capture_output=True)
 
-@pytest.mark.parametrize(
-    ("script", "routes"),
-    [
-        ("quickstart.sh", QUICKSTART_ROUTES | {"photo"}),
-        ("smoke-upload.sh", SMOKE_ROUTES | {"photo", "delete_media", "delete_review"}),
-    ],
-)
-def test_a_curl_config_reaches_every_request(fake_api, tmp_path, script, routes):
-    # -q drops ~/.curlrc, so what it gave (a client certificate for an mTLS ingress) comes from
-    # OCTOREVIEW_CURL_CONFIG; a header stands in for the certificate.
-    api = fake_api()
-    config = tmp_path / "curl.config"
-    config.write_text('header = "X-Client: from-config"\n')
-
-    result = run(script, api, tmp_path, OCTOREVIEW_CURL_CONFIG=str(config))
-
-    assert result.returncode == 0, result.stderr
-    assert set(api.request_headers) == routes
-    assert {headers["X-Client"] for headers in api.request_headers.values()} == {"from-config"}
-
-
-@pytest.mark.parametrize(
-    ("script", "step"), [("quickstart.sh", "photo_get"), ("smoke-upload.sh", "media_fetch")]
-)
-def test_verbose_in_the_curl_config_stays_off(fake_api, tmp_path, script, step):
-    # Its trace (the Authorization header among it) would replace the reason, and smoke's cleanup
-    # DELETEs would print it to the terminal.
-    api = fake_api()
-    api.answers["photo"] = (
-        403,
-        {"Content-Type": "application/json"},
-        envelope("media_token_invalid", "This URL is not valid.", "req-photo"),
+    openssl(
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "2",
+        "-subj",
+        "/CN=test ca",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
     )
-    config = tmp_path / "curl.config"
-    config.write_text('--verbose\nheader = "X-Client: from-config"\n')
+    (root / "server.ext").write_text("subjectAltName=IP:127.0.0.1\n")
+    for name, extra in (("server", ["-extfile", "server.ext"]), ("client", [])):
+        openssl(
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            f"/CN={name}",
+            "-keyout",
+            f"{name}.key",
+            "-out",
+            f"{name}.csr",
+        )
+        openssl(
+            "x509",
+            "-req",
+            "-in",
+            f"{name}.csr",
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-days",
+            "2",
+            "-out",
+            f"{name}.pem",
+            *extra,
+        )
+    return files
 
-    result = run(script, api, tmp_path, OCTOREVIEW_CURL_CONFIG=str(config))
 
-    name = script.removesuffix(".sh")
-    assert result.stderr.splitlines() == [
-        f"{name}: FAILED at {step} (HTTP 403, request id req-photo)",
-        "  media_token_invalid: This URL is not valid.",
-    ]
-    if script == "smoke-upload.sh":
-        # The cleanup DELETEs ran with the config too.
-        assert api.request_headers["delete_media"]["X-Client"] == "from-config"
-        assert api.request_headers["delete_review"]["X-Client"] == "from-config"
+def mtls_api(fake_api, mtls: dict[str, Path]) -> FakeApi:
+    """The API behind an ingress that refuses a connection without a client certificate."""
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=str(mtls["ca.pem"]))
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_cert_chain(mtls["server.pem"], mtls["server.key"])
+    return fake_api(tls=context)
 
 
 @pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
-@pytest.mark.parametrize("config", ["missing.config", "."])
-def test_an_unreadable_curl_config_stops_before_any_request(fake_api, tmp_path, script, config):
-    api = fake_api()
+def test_a_client_certificate_reaches_an_mtls_ingress(fake_api, tmp_path, mtls, script):
+    # -q drops a cert and key set in ~/.curlrc; the photo URL is on the ingress too (local storage).
+    api = mtls_api(fake_api, mtls)
 
-    result = run(script, api, tmp_path, OCTOREVIEW_CURL_CONFIG=str(tmp_path / config))
+    result = run(
+        script,
+        api,
+        tmp_path,
+        CURL_CA_BUNDLE=str(mtls["ca.pem"]),
+        OCTOREVIEW_CURL_CERT=str(mtls["client.pem"]),
+        OCTOREVIEW_CURL_KEY=str(mtls["client.key"]),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert api.uploaded.startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize(
+    ("script", "step"), [("quickstart.sh", "create_review"), ("smoke-upload.sh", "health")]
+)
+def test_an_mtls_ingress_refuses_a_run_without_the_certificate(
+    fake_api, tmp_path, mtls, script, step
+):
+    api = mtls_api(fake_api, mtls)
+
+    result = run(script, api, tmp_path, CURL_CA_BUNDLE=str(mtls["ca.pem"]))
 
     assert result.returncode == 1
-    name = script.removesuffix(".sh")
-    assert result.stderr == f"{name}: OCTOREVIEW_CURL_CONFIG is not a readable file\n"
-    assert api.request_headers == {}
+    lines = result.stderr.splitlines()
+    assert lines[0] == f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id -)"
+    assert lines[1].startswith("  curl: (")

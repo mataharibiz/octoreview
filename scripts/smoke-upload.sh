@@ -12,8 +12,8 @@
 #   OCTOREVIEW_TENANT_ID        the tenant the key is granted
 #   OCTOREVIEW_SMOKE_APPLICATION_ID  a dedicated application for smoke runs (default: smoke)
 #   OCTOREVIEW_CURL_MAX_TIME    seconds each request may take (default: 60)
-#   OCTOREVIEW_CURL_CONFIG      a curl config file for every request, such as a client
-#                               certificate (~/.curlrc is not read)
+#   OCTOREVIEW_CURL_CERT        a client certificate for an mTLS ingress (curl --cert;
+#                               ~/.curlrc is not read), OCTOREVIEW_CURL_KEY its key
 # Usage: scripts/smoke-upload.sh [ENV_FILE]   (an env file with those variables is sourced first)
 set -euo pipefail
 if [ "${1:-}" ]; then
@@ -44,16 +44,16 @@ fi
 # print the Authorization header), -g (no URL globbing, whose errors print the whole URL,
 # signature included), and time limits, since -q also drops a `max-time` set there and a stalled
 # transfer must still end: a request may take OCTOREVIEW_CURL_MAX_TIME seconds (default 60), its
-# connection 10 of them. OCTOREVIEW_CURL_CONFIG names a curl config file for what ~/.curlrc gave
-# before, such as the client certificate an mTLS ingress asks for; --no-verbose after it keeps
-# verbose off.
+# connection 10 of them. -q drops a client certificate set there too: OCTOREVIEW_CURL_CERT
+# (curl's --cert, FILE[:PASSWORD]) and OCTOREVIEW_CURL_KEY give the one an mTLS ingress asks for.
+# The storage host's requests carry it too: TLS shows a certificate only to a server that asks
+# for one, and never sends the key.
 curl_opts=(-q -g --connect-timeout 10 --max-time "${OCTOREVIEW_CURL_MAX_TIME:-60}")
-if [ -n "${OCTOREVIEW_CURL_CONFIG:-}" ]; then
-  if [ ! -f "$OCTOREVIEW_CURL_CONFIG" ] || [ ! -r "$OCTOREVIEW_CURL_CONFIG" ]; then
-    echo "smoke-upload: OCTOREVIEW_CURL_CONFIG is not a readable file" >&2
-    exit 1
-  fi
-  curl_opts+=(-K "$OCTOREVIEW_CURL_CONFIG" --no-verbose)
+if [ -n "${OCTOREVIEW_CURL_CERT:-}" ]; then
+  curl_opts+=(--cert "$OCTOREVIEW_CURL_CERT")
+fi
+if [ -n "${OCTOREVIEW_CURL_KEY:-}" ]; then
+  curl_opts+=(--key "$OCTOREVIEW_CURL_KEY")
 fi
 work=$(mktemp -d)
 review_id=""

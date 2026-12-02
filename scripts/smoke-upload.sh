@@ -130,7 +130,8 @@ signed() {
 
 cleanup() {
   status=$?
-  # Best effort, and quiet (-s without -S): the run's own verdict is what matters.
+  # After a failed step: best effort, and quiet (-s without -S), since that step's report is the
+  # verdict. A passing run has already deleted both through `api` and cleared the ids.
   if [ -n "$media_id" ]; then
     curl -q -g -s -o /dev/null -X DELETE -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
       -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
@@ -203,5 +204,10 @@ if [ -n "$problem" ]; then
   echo "$problem" >"$work/reason"
   fail media_fetch "$signed_status" "$signed_id" "$work/reason"
 fi
+# Cleanup is part of the verdict: a failed DELETE is reported like any step, and fails the run.
+api delete_media DELETE "/reviews/$review_id/media/$media_id?application_id=$app"
+media_id=""
+api delete_review DELETE "/reviews/$review_id?application_id=$app"
+review_id=""
 # No URL: OCTOREVIEW_BASE_URL may hold a gateway's user:password.
 echo "smoke-upload: ok (review, upload, complete and media fetch; cleaned up)"

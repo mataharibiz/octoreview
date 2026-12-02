@@ -92,8 +92,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reported by its size. The key, the signed URLs read so far, token paths and `X-Amz-*` values
   echoed in an error or a request id are masked. `scripts/smoke-upload.sh` now gives the request
   id and the store's reason for a failed `upload_put` or `media_fetch` (it printed
-  `HTTP <status> from the upload URL's host`). A successful reply that lacks a value a script
-  reads, or holds `null` there (a media `url` that could not be signed), fails that step.
+  `HTTP <status> from the upload URL's host`), and a passing run deletes what it created before it
+  prints `cleaned up`: a failed DELETE fails the run (`delete_media`, `delete_review`), where an
+  exit trap used to run them after the success line. A successful reply that lacks a value a
+  script reads, or holds `null` there (a media `url` that could not be signed), fails that step.
 - The curl scripts treat what a response holds as data (#75): `scripts/smoke-upload.sh` no longer
   evaluates the media id from a response as Python code, and curl gets only a plain http(s) URL
   (no option, `@file` URL list or `user:password@`) and only `Name: value` upload headers that

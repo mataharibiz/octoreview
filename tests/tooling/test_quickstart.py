@@ -825,6 +825,25 @@ def test_only_an_http_url_from_a_response_reaches_curl(fake_api, tmp_path, scrip
     ]
 
 
+def test_a_failed_cleanup_fails_the_smoke_test(fake_api, tmp_path):
+    # Every step passed, but the review and its media stay behind: no "cleaned up".
+    api = fake_api()
+    api.answers["delete"] = (
+        503,
+        {"Content-Type": "application/json"},
+        envelope("unavailable", "Try again later.", "req-delete"),
+    )
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "smoke-upload: FAILED at delete_media (HTTP 503, request id req-delete)",
+        "  unavailable: Try again later.",
+    ]
+
+
 def test_the_smoke_cleanup_adds_nothing_to_the_report(fake_api, tmp_path):
     # The API goes away mid-run: the cleanup DELETEs fail too, quietly.
     api = fake_api()

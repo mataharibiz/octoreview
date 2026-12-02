@@ -57,7 +57,7 @@ class FakeApi:
     the usual 200 and close. A header named "_raw" is a list
     of header lines sent as written; "_early" is a list sent first in a 103 Early Hints block.
     Routes: health, create_review, create_upload, upload_put, complete, rating, review, photo,
-    delete.
+    delete_media, delete_review.
     """
 
     def __init__(
@@ -112,7 +112,7 @@ class FakeApi:
             ("GET", self.photo_path): "photo",
         }
         if method == "DELETE":
-            return "delete"
+            return "delete_media" if "/media/" in path else "delete_review"
         # Any media id: one test's id is not a valid path segment.
         if method == "POST" and path.startswith(f"{v1}/reviews/{REVIEW}/media/"):
             return "complete"
@@ -137,7 +137,8 @@ class FakeApi:
             "rating": lambda: data({"rating_average": 5.0, "rating_count": 1}),
             "review": lambda: data({"id": REVIEW, "media": [media]}),
             "photo": lambda: (200, {"Content-Type": "image/png"}, self.uploaded),
-            "delete": lambda: (204, {}, b""),
+            "delete_media": lambda: data({"id": self.media, "status": "deleted", "url": None}),
+            "delete_review": lambda: data({"id": REVIEW, "status": "removed"}),
         }[route]()
 
     def handle(self, request: BaseHTTPRequestHandler) -> None:
@@ -828,10 +829,10 @@ def test_only_an_http_url_from_a_response_reaches_curl(fake_api, tmp_path, scrip
 def test_a_failed_cleanup_fails_the_smoke_test(fake_api, tmp_path):
     # Every step passed, but the review and its media stay behind: no "cleaned up".
     api = fake_api()
-    api.answers["delete"] = (
+    api.answers["delete_review"] = (
         503,
         {"Content-Type": "application/json"},
-        envelope("unavailable", "Try again later.", "req-delete"),
+        envelope("unavailable", "Try again later.", "req-delete_review"),
     )
 
     result = run("smoke-upload.sh", api, tmp_path)
@@ -839,15 +840,38 @@ def test_a_failed_cleanup_fails_the_smoke_test(fake_api, tmp_path):
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr.splitlines() == [
-        "smoke-upload: FAILED at delete_media (HTTP 503, request id req-delete)",
+        "smoke-upload: FAILED at delete_review (HTTP 503, request id req-delete_review)",
         "  unavailable: Try again later.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "shown"),
+    [
+        ("deleting", "the store refused the object delete; cleanup_media retries it"),
+        (f"leaked {UPLOAD_TOKEN}", "the media is not deleted"),
+    ],
+)
+def test_a_media_delete_the_store_refused_fails_the_smoke_test(fake_api, tmp_path, status, shown):
+    # The API answers 200 and keeps the row `deleting`: the object is still in the bucket.
+    api = fake_api()
+    media = {"id": MEDIA, "status": status, "url": None}
+    api.answers["delete_media"] = (200, {}, json.dumps({"data": media}).encode())
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "smoke-upload: FAILED at delete_media (HTTP 200, request id req-delete_media)",
+        f"  {shown}",
     ]
 
 
 def test_the_smoke_cleanup_adds_nothing_to_the_report(fake_api, tmp_path):
     # The API goes away mid-run: the cleanup DELETEs fail too, quietly.
     api = fake_api()
-    api.answers["review"] = api.answers["delete"] = "drop"
+    api.answers["review"] = api.answers["delete_media"] = api.answers["delete_review"] = "drop"
 
     result = run("smoke-upload.sh", api, tmp_path)
 

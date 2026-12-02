@@ -206,6 +206,17 @@ if [ -n "$problem" ]; then
 fi
 # Cleanup is part of the verdict: a failed DELETE is reported like any step, and fails the run.
 api delete_media DELETE "/reviews/$review_id/media/$media_id?application_id=$app"
+# 200 with `deleting` means the store refused the object delete (docs/openapi.yaml deleteMedia).
+# The status is never printed: only this script's own words reach the report.
+case $(field 'd["data"]["status"]') in
+  deleted) problem="" ;;
+  deleting) problem="the store refused the object delete; cleanup_media retries it" ;;
+  *) problem="the media is not deleted" ;;
+esac
+if [ -n "$problem" ]; then
+  echo "$problem" >"$work/reason"
+  fail delete_media "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+fi
 media_id=""
 api delete_review DELETE "/reviews/$review_id?application_id=$app"
 review_id=""

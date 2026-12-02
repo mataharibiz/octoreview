@@ -496,6 +496,35 @@ def test_a_proxys_connect_block_gives_no_request_id(fake_api, tmp_path, tunnel_p
 
 
 @pytest.mark.parametrize(
+    ("script", "route", "step"),
+    [
+        ("quickstart.sh", "photo", "photo_get"),
+        ("quickstart.sh", "create_review", "create_review"),
+        ("smoke-upload.sh", "create_review", "create_review"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("body_id", "shown"), [("req-in-body", "req-in-body"), ("a b", "-"), ("ork_test_key", "-")]
+)
+def test_without_the_header_the_envelope_names_the_request(
+    fake_api, tmp_path, script, route, step, body_id, shown
+):
+    # A proxy may strip X-Request-Id; the error body still names the request in the API's logs.
+    api = fake_api()
+    api.answers[route] = (
+        403,
+        {"Content-Type": "application/json", "X-Request-Id": None},
+        envelope("forbidden", "Not allowed.", body_id),
+    )
+
+    result = run(script, api, tmp_path)
+
+    assert result.stderr.splitlines()[0] == (
+        f"{script[:-3]}: FAILED at {step} (HTTP 403, request id {shown})"
+    )
+
+
+@pytest.mark.parametrize(
     "value",
     [
         "https://photo.test/x?X-Amz-Signature=abc",
@@ -651,6 +680,7 @@ def test_the_smoke_success_line_prints_no_url(fake_api, tmp_path):
         {"Content-Type": "image/png\r"},
         {"Content-Length": "5"},  # curl's own to set; the contract never sends it
         {"host": "elsewhere.test"},
+        {"Authorization": "Bearer elsewhere"},  # the signed URL is the authorization
     ],
 )
 def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
@@ -665,7 +695,7 @@ def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
 
     assert result.stderr.splitlines() == [
         f"{script[:-3]}: FAILED at create_upload (HTTP 201, request id req-create_upload)",
-        "  the upload headers are missing, malformed or set a framing header",
+        "  the upload headers are missing, malformed or set a refused header",
     ]
 
 

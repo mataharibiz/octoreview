@@ -4,8 +4,8 @@ A failed step prints its own response's request id and a short reason, never the
 URL: a response or a curl error can carry the API key (a proxy may echo the request), an upload
 or media token, or a presigned signature (docs/operations.md, "Token paths in logs").
 
-    report.py request-id HEADERS CODE   the request id of the response curl reported as CODE
-    report.py reason BODY CURL_ERRORS   one masked line per cause
+    report.py request-id HEADERS CODE BODY   the request id of the response curl reported as CODE
+    report.py reason BODY CURL_ERRORS        one masked line per cause
 
 Both keep out every value listed in the REPORT_SECRETS environment variable, one per line: the API
 key, and the signed URL the step called, whose long path segments and query values count on their
@@ -46,13 +46,14 @@ def read(path: str) -> bytes:
     return Path(path).read_bytes() if os.path.exists(path) else b""
 
 
-def request_id(headers: str, code: str, masked: list[str]) -> str:
+def request_id(headers: str, code: str, body: str, masked: list[str]) -> str:
     """The id of the response curl reported as CODE, or "-".
 
     curl -D writes every header block it read: a proxy's CONNECT answer, 100 Continue, 103 Early
     Hints, then the response. The step's own block is the last one with CODE. There is none when
-    the transfer died before a final response: curl then reports 000, or the 1xx it last read. An
-    id that holds, or is part of, a value in MASKED is not printed either.
+    the transfer died before a final response: curl then reports 000, or the 1xx it last read.
+    Without the header (a proxy may strip it), the error envelope in BODY names the id. An id that
+    holds, or is part of, a value in MASKED is not printed either.
     """
     if code.startswith("1"):
         return "-"
@@ -69,11 +70,21 @@ def request_id(headers: str, code: str, masked: list[str]) -> str:
                 # Spaces and tabs only: strip() would also drop \x85 and leave a clean-looking id.
                 blocks[-1]["id"] = match.group(1).strip(" \t")
     own = [block["id"] for block in blocks if block["status"] == code]
-    if not own or not REQUEST_ID.fullmatch(own[-1]):
+    if not own:
         return "-"
-    rid = own[-1]
+    rid = own[-1] or envelope_id(body)
+    if not REQUEST_ID.fullmatch(rid):
+        return "-"
     leaks = any(secret in rid or (len(rid) >= 8 and rid in secret) for secret in masked)
     return "-" if leaks else rid
+
+
+def envelope_id(body: str) -> str:
+    try:
+        rid = json.loads(read(body))["error"]["request_id"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return rid if isinstance(rid, str) else ""
 
 
 def decoded(text: str) -> str | None:
@@ -139,8 +150,8 @@ def reasons(body: bytes, curl_error: str) -> list[str]:
 
 
 def main(argv: list[str]) -> None:
-    if len(argv) == 4 and argv[1] == "request-id":
-        print(request_id(argv[2], argv[3], secrets()))
+    if len(argv) == 5 and argv[1] == "request-id":
+        print(request_id(argv[2], argv[3], argv[4], secrets()))
     elif len(argv) == 4 and argv[1] == "reason":
         masked = secrets()
         curl_error = read(argv[3]).decode("utf-8", "replace").strip()

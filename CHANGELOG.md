@@ -86,7 +86,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   step's body instead, the review with its signed media URL, and request id `-`.
 - Both curl scripts, `scripts/quickstart.sh` and `scripts/smoke-upload.sh`, report every failed
   step the same way, through `scripts/report.py` (#75): the request id of the step's own final
-  response (`-` when none arrived), then curl's error and the API or store error's code, message
+  response (its error envelope's `request_id` when a proxy stripped the header, `-` when no
+  response arrived), then curl's error and the API or store error's code, message
   and details, one line each. They print no response body, nor part of a reply cut off
   mid-transfer; a body that is not an error envelope, such as a gateway echoing the request, is
   reported by its size. The key, the signed URLs read so far, token paths and `X-Amz-*` values
@@ -100,7 +101,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The curl scripts treat what a response holds as data (#75): `scripts/smoke-upload.sh` no longer
   evaluates the media id from a response as Python code, and curl gets only a plain http(s) URL
   (no option, `@file` URL list or `user:password@`) and only `Name: value` upload headers that
-  hold no line break and do not frame the request (such as `Content-Length`). Neither script
+  hold no line break and do not frame or authorize the request (such as `Content-Length` or
+  `Authorization`). Neither script
   prints `OCTOREVIEW_BASE_URL` (it can hold a gateway's `user:password`), and both ignore
   `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
   `http_proxy` or `https_proxy` instead.

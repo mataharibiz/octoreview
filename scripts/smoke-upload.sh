@@ -41,17 +41,19 @@ fail() {
 }
 # Signed URLs read so far: every later report keeps them out too.
 seen=""
-# request_id HEADERS CODE [URL]: the X-Request-Id (or a store's x-amz-request-id) of the response
-# curl reported as CODE, or "-".
+# request_id HEADERS CODE BODY [URL]: the X-Request-Id (or a store's x-amz-request-id) of the
+# response curl reported as CODE, else the request_id of its error envelope in BODY, or "-".
 request_id() {
-  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"$seen"$'\n'"${3:-}" python3 -I "$report" request-id "$1" "$2" \
-    2>/dev/null || echo -
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"$seen"$'\n'"${4:-}" \
+    python3 -I "$report" request-id "$1" "$2" "$3" 2>/dev/null || echo -
 }
+# last_id: the request id of the last API response.
+last_id() { request_id "$work/headers" "$last_code" "$work/body"; }
 # reason BODY CURL_ERRORS [URL]: why the step failed, one masked line per cause, into stdout. Its
 # own failure prints a fixed line: a traceback could quote what it was reading.
 reason() {
-  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"$seen"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" \
-    2>/dev/null || echo "the reason could not be read"
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"$seen"$'\n'"${3:-}" \
+    python3 -I "$report" reason "$1" "$2" 2>/dev/null || echo "the reason could not be read"
 }
 
 # api STEP METHOD PATH [JSON]: the body lands in $work/body; a non-2xx fails STEP. last_step and
@@ -75,7 +77,7 @@ api() {
   fi
   if [ "${status:0:1}" != 2 ]; then
     reason "$work/body" "$work/curl-error" >"$work/reason"
-    fail "$step" "$status" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+    fail "$step" "$status" "$(last_id)" "$work/reason"
   fi
 }
 # field EXPR [ARG...]: EXPR over the last API response (d) and the ARGs (a, as data: a value from a
@@ -87,7 +89,7 @@ if value is None:
     sys.exit(1)
 print(value)' "$work/body" "$@" 2>/dev/null; then
     echo "the response has no $1" >"$work/reason"
-    fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+    fail "$last_step" "$last_code" "$(last_id)" "$work/reason"
   fi
 }
 # signed STEP OUT URL CURL_ARGS...: a request to a signed URL (the upload or the media), its body in
@@ -121,7 +123,7 @@ signed() {
     signed_status=000
     rm -f "$out"
   fi
-  signed_id=$(request_id "$work/signed-headers" "$code" "$url")
+  signed_id=$(request_id "$work/signed-headers" "$code" "$out" "$url")
   if [ "${signed_status:0:1}" != 2 ]; then
     reason "$out" "$work/curl-error" "$url" >"$work/reason"
     fail "$step" "$signed_status" "$signed_id" "$work/reason"
@@ -171,19 +173,20 @@ put_args=(-X PUT --data-binary "@$work/photo.png")
 # The upload headers, one "Name: value" line each, through a file and a read loop because stock
 # macOS ships bash 3.2. A name that is not an HTTP token, or a value with a line break, fails
 # create_upload: it could add a header of the API's choosing, or start a line with @, which
-# curl -H reads as a file of headers to send. So does a header that frames or routes the request:
-# curl sets those, and upload.headers never holds Content-Length (docs/spec.md 7.3). put_args is
+# curl -H reads as a file of headers to send. So does a header that frames, routes or authorizes
+# the request: curl sets the first two, the signed URL is the authorization, and upload.headers
+# never holds Content-Length (docs/spec.md 7.3). put_args is
 # never empty, so no empty array is expanded under set -u (bash before 4.4 refuses that).
 if ! python3 -I -c 'import json, re, sys
-framing = {"content-length", "transfer-encoding", "host", "connection"}
+refused = {"content-length", "transfer-encoding", "host", "connection", "authorization"}
 for name, value in json.load(open(sys.argv[1]))["data"]["upload"]["headers"].items():
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or re.search(r"[\r\n\0]", str(value)):
         sys.exit(1)
-    if name.lower() in framing:
+    if name.lower() in refused:
         sys.exit(1)
     print(f"{name}: {value}")' "$work/body" >"$work/put-headers" 2>/dev/null; then
-  echo "the upload headers are missing, malformed or set a framing header" >"$work/reason"
-  fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+  echo "the upload headers are missing, malformed or set a refused header" >"$work/reason"
+  fail "$last_step" "$last_code" "$(last_id)" "$work/reason"
 fi
 while IFS= read -r header; do
   put_args+=(-H "$header")
@@ -217,7 +220,7 @@ case $state in
 esac
 if [ -n "$problem" ]; then
   echo "$problem" >"$work/reason"
-  fail delete_media "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+  fail delete_media "$last_code" "$(last_id)" "$work/reason"
 fi
 media_id=""
 api delete_review DELETE "/reviews/$review_id?application_id=$app"
@@ -225,7 +228,7 @@ api delete_review DELETE "/reviews/$review_id?application_id=$app"
 state=$(field 'd["data"]["status"]')
 if [ "$state" != removed ]; then
   echo "the review is not removed" >"$work/reason"
-  fail delete_review "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+  fail delete_review "$last_code" "$(last_id)" "$work/reason"
 fi
 review_id=""
 # No URL: OCTOREVIEW_BASE_URL may hold a gateway's user:password.

@@ -868,6 +868,35 @@ def test_a_media_delete_the_store_refused_fails_the_smoke_test(fake_api, tmp_pat
     ]
 
 
+def test_a_review_delete_that_did_not_remove_it_fails_the_smoke_test(fake_api, tmp_path):
+    # A gateway's fallback 200 never reached the API: the review stays behind.
+    api = fake_api()
+    review = {"id": REVIEW, "status": "published"}
+    api.answers["delete_review"] = (200, {}, json.dumps({"data": review}).encode())
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "smoke-upload: FAILED at delete_review (HTTP 200, request id req-delete_review)",
+        "  the review is not removed",
+    ]
+
+
+def test_a_media_delete_without_a_status_is_reported_once(fake_api, tmp_path):
+    api = fake_api()
+    api.answers["delete_media"] = (200, {}, b"")
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        "smoke-upload: FAILED at delete_media (HTTP 200, request id req-delete_media)",
+        '  the response has no d["data"]["status"]',
+    ]
+
+
 def test_the_smoke_cleanup_adds_nothing_to_the_report(fake_api, tmp_path):
     # The API goes away mid-run: the cleanup DELETEs fail too, quietly.
     api = fake_api()

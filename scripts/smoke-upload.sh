@@ -207,8 +207,10 @@ fi
 # Cleanup is part of the verdict: a failed DELETE is reported like any step, and fails the run.
 api delete_media DELETE "/reviews/$review_id/media/$media_id?application_id=$app"
 # 200 with `deleting` means the store refused the object delete (docs/openapi.yaml deleteMedia).
-# The status is never printed: only this script's own words reach the report.
-case $(field 'd["data"]["status"]') in
+# A status is never printed: only this script's own words reach the report. It is read into a
+# variable first, so a reply without one stops here (set -e) after field's own report.
+state=$(field 'd["data"]["status"]')
+case $state in
   deleted) problem="" ;;
   deleting) problem="the store refused the object delete; cleanup_media retries it" ;;
   *) problem="the media is not deleted" ;;
@@ -219,6 +221,12 @@ if [ -n "$problem" ]; then
 fi
 media_id=""
 api delete_review DELETE "/reviews/$review_id?application_id=$app"
+# A 2xx that is not the removed review (a gateway's fallback page) would leave the review behind.
+state=$(field 'd["data"]["status"]')
+if [ "$state" != removed ]; then
+  echo "the review is not removed" >"$work/reason"
+  fail delete_review "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+fi
 review_id=""
 # No URL: OCTOREVIEW_BASE_URL may hold a gateway's user:password.
 echo "smoke-upload: ok (review, upload, complete and media fetch; cleaned up)"

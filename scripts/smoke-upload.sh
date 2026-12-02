@@ -12,6 +12,8 @@
 #   OCTOREVIEW_TENANT_ID        the tenant the key is granted
 #   OCTOREVIEW_SMOKE_APPLICATION_ID  a dedicated application for smoke runs (default: smoke)
 #   OCTOREVIEW_CURL_MAX_TIME    seconds each request may take (default: 60)
+#   OCTOREVIEW_CURL_CONFIG      a curl config file for every request, such as a client
+#                               certificate (~/.curlrc is not read)
 # Usage: scripts/smoke-upload.sh [ENV_FILE]   (an env file with those variables is sourced first)
 set -euo pipefail
 if [ "${1:-}" ]; then
@@ -38,15 +40,24 @@ if [ ! -f "$report" ]; then
   echo "smoke-upload: $report is missing; run the script from its checkout" >&2
   exit 1
 fi
+# Every curl starts with "${curl_opts[@]}": -q, first (ignore ~/.curlrc, whose `verbose` would
+# print the Authorization header), -g (no URL globbing, whose errors print the whole URL,
+# signature included), and time limits, since -q also drops a `max-time` set there and a stalled
+# transfer must still end: a request may take OCTOREVIEW_CURL_MAX_TIME seconds (default 60), its
+# connection 10 of them. OCTOREVIEW_CURL_CONFIG names a curl config file for what ~/.curlrc gave
+# before, such as the client certificate an mTLS ingress asks for; --no-verbose after it keeps
+# verbose off.
+curl_opts=(-q -g --connect-timeout 10 --max-time "${OCTOREVIEW_CURL_MAX_TIME:-60}")
+if [ -n "${OCTOREVIEW_CURL_CONFIG:-}" ]; then
+  if [ ! -f "$OCTOREVIEW_CURL_CONFIG" ] || [ ! -r "$OCTOREVIEW_CURL_CONFIG" ]; then
+    echo "smoke-upload: OCTOREVIEW_CURL_CONFIG is not a readable file" >&2
+    exit 1
+  fi
+  curl_opts+=(-K "$OCTOREVIEW_CURL_CONFIG" --no-verbose)
+fi
 work=$(mktemp -d)
 review_id=""
 media_id=""
-
-# Every curl starts with -q (ignore ~/.curlrc, whose `verbose` would print the Authorization header)
-# and -g (no URL globbing, whose errors print the whole URL, signature included), then
-# $limits: -q also drops a `max-time` set there, and a stalled transfer must still end. A
-# request may take OCTOREVIEW_CURL_MAX_TIME seconds (default 60), its connection 10 of them.
-limits=(--connect-timeout 10 --max-time "${OCTOREVIEW_CURL_MAX_TIME:-60}")
 
 # fail STEP STATUS REQUEST_ID [REASON_FILE]: names the step and its response's request id, prints
 # REASON_FILE indented, and exits.
@@ -85,7 +96,7 @@ api() {
   # URL (docs/operations.md, "Token paths in logs"): clear it first.
   rm -f "$work/body" "$work/headers" "$work/curl-error"
   last_step=$step
-  if last_code=$(curl -q -g "${limits[@]}" "${args[@]}" "$base/api/v1$path" \
+  if last_code=$(curl "${curl_opts[@]}" "${args[@]}" "$base/api/v1$path" \
     2>"$work/curl-error"); then
     status=$last_code
   else
@@ -135,7 +146,7 @@ signed() {
   fi
   # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the fetch passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
-  if code=$(curl -q -g "${limits[@]}" -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
+  if code=$(curl "${curl_opts[@]}" -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
     ${1+"$@"} --url "$url" 2>"$work/curl-error"); then
     signed_status=$code
   else
@@ -154,12 +165,12 @@ cleanup() {
   # After a failed step: best effort, and quiet (-s without -S), since that step's report is the
   # verdict. A passing run has already deleted both through `api` and cleared the ids.
   if [ -n "$media_id" ]; then
-    curl -q -g "${limits[@]}" -s -o /dev/null -X DELETE \
+    curl "${curl_opts[@]}" -s -o /dev/null -X DELETE \
       -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id/media/$media_id?application_id=$app" || true
   fi
   if [ -n "$review_id" ]; then
-    curl -q -g "${limits[@]}" -s -o /dev/null -X DELETE \
+    curl "${curl_opts[@]}" -s -o /dev/null -X DELETE \
       -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id?application_id=$app" || true
   fi

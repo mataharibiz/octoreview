@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -74,6 +75,8 @@ class FakeApi:
         self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
         self.media = media
         self.uploaded = b""
+        # The last request's headers on each route.
+        self.request_headers: dict[str, Message] = {}
         # Set by close: a stalled answer then lets its connection go.
         self.released = threading.Event()
         api = self
@@ -152,6 +155,7 @@ class FakeApi:
         length = int(request.headers.get("Content-Length") or 0)
         body = request.rfile.read(length) if length else b""
         route = self.route(request.command, request.path.split("?")[0])
+        self.request_headers[route] = request.headers
         if route == "upload_put":
             self.uploaded = body
         answer = self.answers.get(route) or self.default(route)
@@ -1155,3 +1159,69 @@ def test_a_stalled_transfer_fails_its_step_at_the_time_limit(
     assert lines[0] == f"{name}: FAILED at {step} (HTTP 000, request id req-{route})"
     assert lines[1].startswith("  curl: (28) ")
     assert_no_secrets(result.stderr + result.stdout)
+
+
+QUICKSTART_ROUTES = {"create_review", "create_upload", "upload_put", "complete", "rating", "review"}
+SMOKE_ROUTES = {"health", "create_review", "create_upload", "upload_put", "complete", "review"}
+
+
+@pytest.mark.parametrize(
+    ("script", "routes"),
+    [
+        ("quickstart.sh", QUICKSTART_ROUTES | {"photo"}),
+        ("smoke-upload.sh", SMOKE_ROUTES | {"photo", "delete_media", "delete_review"}),
+    ],
+)
+def test_a_curl_config_reaches_every_request(fake_api, tmp_path, script, routes):
+    # -q drops ~/.curlrc, so what it gave (a client certificate for an mTLS ingress) comes from
+    # OCTOREVIEW_CURL_CONFIG; a header stands in for the certificate.
+    api = fake_api()
+    config = tmp_path / "curl.config"
+    config.write_text('header = "X-Client: from-config"\n')
+
+    result = run(script, api, tmp_path, OCTOREVIEW_CURL_CONFIG=str(config))
+
+    assert result.returncode == 0, result.stderr
+    assert set(api.request_headers) == routes
+    assert {headers["X-Client"] for headers in api.request_headers.values()} == {"from-config"}
+
+
+@pytest.mark.parametrize(
+    ("script", "step"), [("quickstart.sh", "photo_get"), ("smoke-upload.sh", "media_fetch")]
+)
+def test_verbose_in_the_curl_config_stays_off(fake_api, tmp_path, script, step):
+    # Its trace (the Authorization header among it) would replace the reason, and smoke's cleanup
+    # DELETEs would print it to the terminal.
+    api = fake_api()
+    api.answers["photo"] = (
+        403,
+        {"Content-Type": "application/json"},
+        envelope("media_token_invalid", "This URL is not valid.", "req-photo"),
+    )
+    config = tmp_path / "curl.config"
+    config.write_text('--verbose\nheader = "X-Client: from-config"\n')
+
+    result = run(script, api, tmp_path, OCTOREVIEW_CURL_CONFIG=str(config))
+
+    name = script.removesuffix(".sh")
+    assert result.stderr.splitlines() == [
+        f"{name}: FAILED at {step} (HTTP 403, request id req-photo)",
+        "  media_token_invalid: This URL is not valid.",
+    ]
+    if script == "smoke-upload.sh":
+        # The cleanup DELETEs ran with the config too.
+        assert api.request_headers["delete_media"]["X-Client"] == "from-config"
+        assert api.request_headers["delete_review"]["X-Client"] == "from-config"
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+@pytest.mark.parametrize("config", ["missing.config", "."])
+def test_an_unreadable_curl_config_stops_before_any_request(fake_api, tmp_path, script, config):
+    api = fake_api()
+
+    result = run(script, api, tmp_path, OCTOREVIEW_CURL_CONFIG=str(tmp_path / config))
+
+    assert result.returncode == 1
+    name = script.removesuffix(".sh")
+    assert result.stderr == f"{name}: OCTOREVIEW_CURL_CONFIG is not a readable file\n"
+    assert api.request_headers == {}

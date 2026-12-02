@@ -52,7 +52,10 @@ OCTOREVIEW_TENANT_ID=example OCTOREVIEW_SMOKE_APPLICATION_ID=smoke scripts/smoke
 ```
 
 Each request may take `OCTOREVIEW_CURL_MAX_TIME` seconds (default 60); a stalled one fails its
-step with curl's timeout. Run it after each deployment and from your monitoring on a schedule.
+step with curl's timeout. The script does not read `~/.curlrc`: put what curl needs to reach the
+deployment, such as the client certificate (`cert`, `key`) an mTLS ingress asks for, in a curl
+config file named by `OCTOREVIEW_CURL_CONFIG` (`verbose` there is turned off), and a proxy in
+`https_proxy`. Run it after each deployment and from your monitoring on a schedule.
 A failed `upload_put` or `media_fetch` points at the bucket (CORS, credentials, a presign host
 the network cannot reach); `check_storage` from a pod narrows it down. The CI
 `compose-quickstart` job runs it against the compose stack on both backends.

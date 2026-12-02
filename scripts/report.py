@@ -52,8 +52,9 @@ def request_id(headers: str, code: str, body: str, masked: list[str]) -> str:
     curl -D writes every header block it read: a proxy's CONNECT answer, 100 Continue, 103 Early
     Hints, then the response. The step's own block is the last one with CODE. There is none when
     the transfer died before a final response: curl then reports 000, or the 1xx it last read.
-    Without the header (a proxy may strip it), the error envelope in BODY names the id. An id that
-    holds, or is part of, a value in MASKED is not printed either.
+    Without a usable header (a proxy may strip it, or join two), the error in BODY names the id:
+    an API envelope's request_id, or an S3-style document's <RequestId>. An id that holds, or is
+    part of, a value in MASKED is not printed either.
     """
     if code.startswith("1"):
         return "-"
@@ -72,19 +73,24 @@ def request_id(headers: str, code: str, body: str, masked: list[str]) -> str:
     own = [block["id"] for block in blocks if block["status"] == code]
     if not own:
         return "-"
-    rid = own[-1] or envelope_id(body)
-    if not REQUEST_ID.fullmatch(rid):
-        return "-"
-    leaks = any(secret in rid or (len(rid) >= 8 and rid in secret) for secret in masked)
-    return "-" if leaks else rid
+    for rid in (own[-1], *body_ids(body)):
+        leaks = any(secret in rid or (len(rid) >= 8 and rid in secret) for secret in masked)
+        if REQUEST_ID.fullmatch(rid) and not leaks:
+            return rid
+    return "-"
 
 
-def envelope_id(body: str) -> str:
+def body_ids(body: str) -> list[str]:
+    """The request id an error body names: an API envelope's, or an S3-style document's."""
+    raw = read(body)
     try:
-        rid = json.loads(read(body))["error"]["request_id"]
+        rid = json.loads(raw)["error"]["request_id"]
+        return [rid] if isinstance(rid, str) else []
     except (ValueError, KeyError, TypeError):
-        return ""
-    return rid if isinstance(rid, str) else ""
+        pass
+    document = XML_ERROR.fullmatch(raw.decode("utf-8-sig", "replace"))
+    found = re.search(r"<RequestId>([^<]{1,100})</RequestId>", document[1]) if document else None
+    return [found[1].strip(" \t")] if found else []
 
 
 def decoded(text: str) -> str | None:

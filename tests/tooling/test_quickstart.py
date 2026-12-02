@@ -495,6 +495,57 @@ def test_a_proxys_connect_block_gives_no_request_id(fake_api, tmp_path, tunnel_p
     assert_no_secrets(result.stderr + result.stdout)
 
 
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_a_stores_own_upload_headers_go_with_the_put(fake_api, tmp_path, script):
+    api = fake_api()
+    headers = {
+        "Content-Type": "image/png",
+        "x-amz-server-side-encryption": "AES256",
+        "x-goog-content-length-range": "0,1024",
+        "x-ms-blob-type": "BlockBlob",
+    }
+    upload = {"url": f"{api.base}/api/v1/media-uploads/{UPLOAD_TOKEN}", "headers": headers}
+    api.answers["create_upload"] = (
+        201,
+        {},
+        json.dumps({"data": {"media": {"id": MEDIA}, "upload": upload}}).encode(),
+    )
+
+    result = run(script, api, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "shown"),
+    [
+        # An ingress joined two ids: the envelope still names one.
+        (
+            {"X-Request-Id": "req-a, req-b"},
+            envelope("forbidden", "Not allowed.", "req-env"),
+            "req-env",
+        ),
+        # An ingress stripped the store's header: its XML error still names the request.
+        (
+            {"X-Request-Id": None},
+            b"<Error><Code>AccessDenied</Code><RequestId>AMZXML</RequestId></Error>",
+            "AMZXML",
+        ),
+    ],
+)
+def test_an_unusable_header_falls_back_to_the_bodys_request_id(
+    fake_api, tmp_path, headers, body, shown
+):
+    api = fake_api(presigned=True)
+    api.answers["photo"] = (403, headers, body)
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[0] == (
+        f"quickstart: FAILED at photo_get (HTTP 403, request id {shown})"
+    )
+
+
 @pytest.mark.parametrize(
     ("script", "route", "step"),
     [
@@ -681,6 +732,8 @@ def test_the_smoke_success_line_prints_no_url(fake_api, tmp_path):
         {"Content-Length": "5"},  # curl's own to set; the contract never sends it
         {"host": "elsewhere.test"},
         {"Authorization": "Bearer elsewhere"},  # the signed URL is the authorization
+        {"Proxy-Authorization": "Basic elsewhere"},
+        {"Cookie": "session=elsewhere"},
     ],
 )
 def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
@@ -695,7 +748,7 @@ def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
 
     assert result.stderr.splitlines() == [
         f"{script[:-3]}: FAILED at create_upload (HTTP 201, request id req-create_upload)",
-        "  the upload headers are missing, malformed or set a refused header",
+        "  the upload headers are missing, malformed or not Content-Type and x-amz/goog/ms-*",
     ]
 
 
@@ -711,10 +764,12 @@ def test_a_later_step_keeps_an_earlier_signed_urls_values_out(fake_api, tmp_path
 
     result = run(script, api, tmp_path)
 
+    # The header that holds the token is refused; the envelope's own id is the one printed.
     assert result.stderr.splitlines() == [
-        f"{script[:-3]}: FAILED at complete (HTTP 500, request id -)",
+        f"{script[:-3]}: FAILED at complete (HTTP 500, request id req-complete)",
         "  internal_error: Upload <masked> failed.",
     ]
+    assert_no_secrets(result.stderr + result.stdout)
 
 
 @pytest.mark.parametrize("word", ["a", "a-", "X-Amz-", "x://"])

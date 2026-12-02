@@ -173,19 +173,19 @@ put_args=(-X PUT --data-binary "@$work/photo.png")
 # The upload headers, one "Name: value" line each, through a file and a read loop because stock
 # macOS ships bash 3.2. A name that is not an HTTP token, or a value with a line break, fails
 # create_upload: it could add a header of the API's choosing, or start a line with @, which
-# curl -H reads as a file of headers to send. So does a header that frames, routes or authorizes
-# the request: curl sets the first two, the signed URL is the authorization, and upload.headers
-# never holds Content-Length (docs/spec.md 7.3). put_args is
+# curl -H reads as a file of headers to send. So does any name but Content-Type and a store's own
+# x-amz-, x-goog- or x-ms- headers: the PUT must not carry credentials (Authorization, Cookie,
+# Proxy-Authorization; the signed URL is the authorization) or framing (Content-Length, Host),
+# and upload.headers never holds Content-Length (docs/spec.md 7.3). put_args is
 # never empty, so no empty array is expanded under set -u (bash before 4.4 refuses that).
 if ! python3 -I -c 'import json, re, sys
-refused = {"content-length", "transfer-encoding", "host", "connection", "authorization"}
+allowed = re.compile(r"content-type|x-(?:amz|goog|ms)-[a-z0-9-]+", re.IGNORECASE)
 for name, value in json.load(open(sys.argv[1]))["data"]["upload"]["headers"].items():
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or re.search(r"[\r\n\0]", str(value)):
-        sys.exit(1)
-    if name.lower() in refused:
+    if not allowed.fullmatch(name) or re.search(r"[\r\n\0]", str(value)):
         sys.exit(1)
     print(f"{name}: {value}")' "$work/body" >"$work/put-headers" 2>/dev/null; then
-  echo "the upload headers are missing, malformed or set a refused header" >"$work/reason"
+  echo "the upload headers are missing, malformed or not Content-Type and x-amz/goog/ms-*" \
+    >"$work/reason"
   fail "$last_step" "$last_code" "$(last_id)" "$work/reason"
 fi
 while IFS= read -r header; do

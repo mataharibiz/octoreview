@@ -63,7 +63,8 @@ def request_id(headers: str, code: str, masked: list[str]) -> str:
         elif blocks and not blocks[-1]["id"]:
             match = ID_HEADER.match(line)
             if match:
-                blocks[-1]["id"] = match.group(1).strip()
+                # Spaces and tabs only: strip() would also drop \x85 and leave a clean-looking id.
+                blocks[-1]["id"] = match.group(1).strip(" \t")
     own = [block["id"] for block in blocks if block["status"] == code]
     if not own or not REQUEST_ID.fullmatch(own[-1]):
         return "-"

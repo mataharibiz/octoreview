@@ -95,14 +95,20 @@ signed() {
   local step=$1 out=$2 url=$3 code
   shift 3
   rm -f "$out" "$work/signed-headers" "$work/curl-error"
-  # Only http(s): curl 8.13+ reads `--url @FILE` as a list of URLs (@- waits on stdin).
+  # Only a plain http(s) URL: curl 8.13+ reads `--url @FILE` as a list of URLs (@- waits on
+  # stdin), and a user:password@ in the host part would go out as Basic credentials.
+  local plain=yes host=${url#*://}
   case $url in
     [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*) ;;
-    *)
-      echo "the URL from the API is not an http(s) URL" >"$work/reason"
-      fail "$step" 000 - "$work/reason"
-      ;;
+    *) plain=no ;;
   esac
+  case ${host%%[/?#]*} in
+    *@*) plain=no ;;
+  esac
+  if [ "$plain" = no ]; then
+    echo "the URL from the API is not a plain http(s) URL" >"$work/reason"
+    fail "$step" 000 - "$work/reason"
+  fi
   # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the fetch passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
   if code=$(curl -q -g -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
@@ -157,19 +163,20 @@ api create_upload POST "/reviews/$review_id/media?application_id=$app" \
 media_id=$(field 'd["data"]["media"]["id"]')
 upload_url=$(field 'd["data"]["upload"]["url"]')
 put_args=(-X PUT --data-binary "@$work/photo.png")
-# Through a file, so a response without the headers fails create_upload, then a read loop for
-# bash 3.2 (stock macOS); put_args is never empty, so set -u holds on bash < 4.4.
-field '"\n".join(f"{k}: {v}" for k, v in d["data"]["upload"]["headers"].items())' \
-  >"$work/put-headers"
-# Each line must be "Name: value": a value with a line break could start a line with @, which
-# curl -H reads as a file of headers to send. A variable keeps the regex portable to bash 3.2.
-name_value='^[A-Za-z0-9_.-]+: '
+# The upload headers, one "Name: value" line each, through a file and a read loop because stock
+# macOS ships bash 3.2. A name that is not an HTTP token, or a value with a line break, fails
+# create_upload: it could add a header of the API's choosing, or start a line with @, which
+# curl -H reads as a file of headers to send. put_args is never empty, so no empty array is
+# expanded under set -u (bash before 4.4 refuses that).
+if ! python3 -I -c 'import json, re, sys
+for name, value in json.load(open(sys.argv[1]))["data"]["upload"]["headers"].items():
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or re.search(r"[\r\n\0]", str(value)):
+        sys.exit(1)
+    print(f"{name}: {value}")' "$work/body" >"$work/put-headers" 2>/dev/null; then
+  echo "the upload headers are missing or not Name: value pairs" >"$work/reason"
+  fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+fi
 while IFS= read -r header; do
-  if [ -z "$header" ]; then continue; fi
-  if ! [[ $header =~ $name_value ]]; then
-    echo "the upload headers are not Name: value lines" >"$work/reason"
-    fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
-  fi
   put_args+=(-H "$header")
 done <"$work/put-headers"
 signed upload_put "$work/put-response" "$upload_url" "${put_args[@]}"

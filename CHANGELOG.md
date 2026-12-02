@@ -94,9 +94,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `HTTP <status> from the upload URL's host`), and both scripts name the step whose successful
   reply lacks a value they read or holds `null` there, such as a media `url` that could not be
   signed. `scripts/smoke-upload.sh` no longer evaluates the media id from a response as Python
-  code, and both scripts pass curl only an http(s) URL from a response, never an option or a
-  `@file` URL list, and only `Name: value` upload headers, never a line curl would read as a
-  file of headers. Neither prints `OCTOREVIEW_BASE_URL` any more (it can hold a gateway's
+  code, and both scripts pass curl only a plain http(s) URL from a response (no option, `@file`
+  URL list or `user:password@`) and only `Name: value` upload headers whose values hold no line
+  break (no extra header, and no line curl would read as a file of headers). Neither prints `OCTOREVIEW_BASE_URL` any more (it can hold a gateway's
   `user:password`). Both now ignore
   `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
   `http_proxy` or `https_proxy` instead.

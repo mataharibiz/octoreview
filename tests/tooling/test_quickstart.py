@@ -407,6 +407,7 @@ def test_an_echoed_token_path_in_an_api_error_is_masked(fake_api, tmp_path):
         ("x-amz-request-id: \t AMZ-TIGHT  ", "AMZ-TIGHT"),
         # \x85 is a line break to str.splitlines(), not to HTTP: no valid-looking prefix.
         (b"x-amz-request-id: AMZ-TIGHT\x85rest", "-"),
+        (b"x-amz-request-id: AMZ-TIGHT\x85", "-"),
     ],
 )
 def test_the_request_id_reads_any_header_spacing(fake_api, tmp_path, raw, shown):
@@ -517,9 +518,11 @@ def test_a_request_id_that_is_not_an_id_is_not_printed(fake_api, tmp_path, value
     )
 
 
-def test_a_url_with_brackets_is_fetched_as_written(fake_api, tmp_path):
-    # Without -g curl would glob "[" and print the whole URL, signature included, in its error.
-    api = fake_api(presigned=True, photo_query="&x-id=[1")
+@pytest.mark.parametrize("query", ["&x-id=[1", "&who=a@b"])
+def test_a_signed_url_is_fetched_as_written(fake_api, tmp_path, query):
+    # Without -g curl would glob "[" and print the whole URL, signature included, in its error;
+    # an @ after the host part is not credentials.
+    api = fake_api(presigned=True, photo_query=query)
 
     result = run("quickstart.sh", api, tmp_path)
 
@@ -638,7 +641,13 @@ def test_the_smoke_success_line_prints_no_url(fake_api, tmp_path):
 
 @pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
 @pytest.mark.parametrize(
-    "headers", [{"Content-Type": "image/png\n@/etc/hostname"}, {"@/etc/hostname": "x"}]
+    "headers",
+    [
+        {"Content-Type": "image/png\n@/etc/hostname"},
+        {"@/etc/hostname": "x"},
+        {"Content-Type": "image/png\nContent-Length: 5"},
+        {"Content-Type": "image/png\r"},
+    ],
 )
 def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
     fake_api, tmp_path, script, headers
@@ -652,7 +661,7 @@ def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
 
     assert result.stderr.splitlines() == [
         f"{script[:-3]}: FAILED at create_upload (HTTP 201, request id req-create_upload)",
-        "  the upload headers are not Name: value lines",
+        "  the upload headers are missing or not Name: value pairs",
     ]
 
 
@@ -753,7 +762,9 @@ def test_tags_in_a_page_that_is_not_an_error_document_are_not_printed(fake_api, 
 
 
 @pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
-@pytest.mark.parametrize("url", ["@-", "file:///etc/hostname", "-K/dev/null"])
+@pytest.mark.parametrize(
+    "url", ["@-", "file:///etc/hostname", "-K/dev/null", "http://u:pw@photo.test/x"]
+)
 def test_only_an_http_url_from_a_response_reaches_curl(fake_api, tmp_path, script, url):
     # curl 8.13+ reads `--url @FILE` as a list of URLs; other schemes are not the API's.
     api = fake_api()
@@ -764,7 +775,7 @@ def test_only_an_http_url_from_a_response_reaches_curl(fake_api, tmp_path, scrip
 
     assert result.stderr.splitlines() == [
         f"{script[:-3]}: FAILED at upload_put (HTTP 000, request id -)",
-        "  the URL from the API is not an http(s) URL",
+        "  the URL from the API is not a plain http(s) URL",
     ]
 
 

@@ -83,21 +83,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scripts/quickstart.sh` (`make quickstart`, the CI `compose-quickstart` check) reports a failed
   photo fetch or upload with that response's own request id and a one-line reason (#75): the
   error's code and message, or "served bytes differ from the upload". It printed the previous
-  step's body instead, the review with its signed media URL, and request id `-`. Both curl scripts
-  now report every failed step the same way, through `scripts/report.py`: the request id of the
-  step's own final response (`-` when none arrived), then curl's error and the API or store
-  error's code, message and details, one line each. They print no response body any more, nor
-  part of a reply cut off mid-transfer; a body that is not an error envelope, such as a gateway
-  echoing the request, is reported by its size. The key, the URL the step called, token paths and
-  `X-Amz-*` values echoed in an error are masked. `scripts/smoke-upload.sh` now gives the request
+  step's body instead, the review with its signed media URL, and request id `-`.
+- Both curl scripts, `scripts/quickstart.sh` and `scripts/smoke-upload.sh`, report every failed
+  step the same way, through `scripts/report.py` (#75): the request id of the step's own final
+  response (`-` when none arrived), then curl's error and the API or store error's code, message
+  and details, one line each. They print no response body, nor part of a reply cut off
+  mid-transfer; a body that is not an error envelope, such as a gateway echoing the request, is
+  reported by its size. The key, the signed URLs read so far, token paths and `X-Amz-*` values
+  echoed in an error or a request id are masked. `scripts/smoke-upload.sh` now gives the request
   id and the store's reason for a failed `upload_put` or `media_fetch` (it printed
-  `HTTP <status> from the upload URL's host`), and both scripts name the step whose successful
-  reply lacks a value they read or holds `null` there, such as a media `url` that could not be
-  signed. `scripts/smoke-upload.sh` no longer evaluates the media id from a response as Python
-  code, and both scripts pass curl only a plain http(s) URL from a response (no option, `@file`
-  URL list or `user:password@`) and only `Name: value` upload headers whose values hold no line
-  break (no extra header, and no line curl would read as a file of headers). Neither prints `OCTOREVIEW_BASE_URL` any more (it can hold a gateway's
-  `user:password`). Both now ignore
+  `HTTP <status> from the upload URL's host`). A successful reply that lacks a value a script
+  reads, or holds `null` there (a media `url` that could not be signed), fails that step.
+- The curl scripts treat what a response holds as data (#75): `scripts/smoke-upload.sh` no longer
+  evaluates the media id from a response as Python code, and curl gets only a plain http(s) URL
+  (no option, `@file` URL list or `user:password@`) and only `Name: value` upload headers that
+  hold no line break and do not frame the request (such as `Content-Length`). Neither script
+  prints `OCTOREVIEW_BASE_URL` (it can hold a gateway's `user:password`), and both ignore
   `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
   `http_proxy` or `https_proxy` instead.
 

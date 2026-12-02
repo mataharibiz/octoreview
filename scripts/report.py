@@ -26,10 +26,13 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 # header value outside it (a URL, a path, control characters) is not printed.
 REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
 ID_HEADER = re.compile(r"x-(?:amz-)?request-id:[ \t]*(.*)", re.IGNORECASE)
-URL = re.compile(r"[A-Za-z][\w+.-]*://\S+")
+# Every repeat is bounded, so a long run in an error costs linear time, not quadratic.
+URL = re.compile(r"[A-Za-z][\w+.-]{0,31}://\S+")
 TOKEN_PATH = re.compile(r"/media-(files|uploads)/[^\s\"'<>]+")
 # X-Amz-Signature=..., or "X-Amz-Credential": "..." in a JSON body.
-AMZ_VALUE = re.compile(r"(X-Amz-[\w-]+)([\"']?\s*[=:]\s*[\"']?)[^&\s\"'<>,}]*", re.IGNORECASE)
+AMZ_VALUE = re.compile(
+    r"(X-Amz-[\w-]{1,64})([\"']?\s{0,8}[=:]\s{0,8}[\"']?)[^&\s\"'<>,}]*", re.IGNORECASE
+)
 # An S3-style error document (AWS, the S3-compatible stores, GCS and Azure use the same shape).
 XML_ERROR = re.compile(r"\s*(?:<\?xml[^>]*\?>\s*)?<Error>(.*)</Error>\s*", re.DOTALL)
 # A token or signature however it is spelled: a long run with a digit in it.

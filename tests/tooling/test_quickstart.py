@@ -14,6 +14,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -647,6 +648,8 @@ def test_the_smoke_success_line_prints_no_url(fake_api, tmp_path):
         {"@/etc/hostname": "x"},
         {"Content-Type": "image/png\nContent-Length: 5"},
         {"Content-Type": "image/png\r"},
+        {"Content-Length": "5"},  # curl's own to set; the contract never sends it
+        {"host": "elsewhere.test"},
     ],
 )
 def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
@@ -661,8 +664,44 @@ def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
 
     assert result.stderr.splitlines() == [
         f"{script[:-3]}: FAILED at create_upload (HTTP 201, request id req-create_upload)",
-        "  the upload headers are missing or not Name: value pairs",
+        "  the upload headers are missing, malformed or set a framing header",
     ]
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_a_later_step_keeps_an_earlier_signed_urls_values_out(fake_api, tmp_path, script):
+    # The upload URL was read at create_upload; a gateway echoes its token at complete.
+    api = fake_api()
+    api.answers["complete"] = (
+        500,
+        {"Content-Type": "application/json", "X-Request-Id": UPLOAD_TOKEN},
+        envelope("internal_error", f"Upload {UPLOAD_TOKEN} failed.", "req-complete"),
+    )
+
+    result = run(script, api, tmp_path)
+
+    assert result.stderr.splitlines() == [
+        f"{script[:-3]}: FAILED at complete (HTTP 500, request id -)",
+        "  internal_error: Upload <masked> failed.",
+    ]
+
+
+@pytest.mark.parametrize("word", ["a", "a-", "X-Amz-", "x://"])
+def test_a_long_error_word_is_reported_in_linear_time(tmp_path, word):
+    # The scripts wait for the reason before printing the step; a slow mask stalls the report.
+    body = tmp_path / "body"
+    message = word * (200_000 // len(word))
+    body.write_text(json.dumps({"error": {"code": "x", "message": message}}))
+
+    result = subprocess.run(
+        [sys.executable, "-I", str(SCRIPTS / "report.py"), "reason", str(body), "none"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+
+    assert len(result.stdout) <= 201
 
 
 def test_an_api_error_prints_its_code_message_and_details(fake_api, tmp_path):
@@ -763,7 +802,14 @@ def test_tags_in_a_page_that_is_not_an_error_document_are_not_printed(fake_api, 
 
 @pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
 @pytest.mark.parametrize(
-    "url", ["@-", "file:///etc/hostname", "-K/dev/null", "http://u:pw@photo.test/x"]
+    "url",
+    [
+        "@-",
+        "file:///etc/hostname",
+        "-K/dev/null",
+        "http://u:pw@photo.test/x",
+        "http:///u:pw@photo.test/x",  # curl still finds the host, and the credentials
+    ],
 )
 def test_only_an_http_url_from_a_response_reaches_curl(fake_api, tmp_path, script, url):
     # curl 8.13+ reads `--url @FILE` as a list of URLs; other schemes are not the API's.

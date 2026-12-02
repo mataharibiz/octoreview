@@ -39,16 +39,18 @@ fail() {
   fi
   exit 1
 }
+# Signed URLs read so far: every later report keeps them out too.
+seen=""
 # request_id HEADERS CODE [URL]: the X-Request-Id (or a store's x-amz-request-id) of the response
 # curl reported as CODE, or "-".
 request_id() {
-  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" request-id "$1" "$2" \
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"$seen"$'\n'"${3:-}" python3 -I "$report" request-id "$1" "$2" \
     2>/dev/null || echo -
 }
 # reason BODY CURL_ERRORS [URL]: why the step failed, one masked line per cause, into stdout. Its
 # own failure prints a fixed line: a traceback could quote what it was reading.
 reason() {
-  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" \
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"$seen"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" \
     2>/dev/null || echo "the reason could not be read"
 }
 
@@ -103,7 +105,8 @@ signed() {
     *) plain=no ;;
   esac
   case ${host%%[/?#]*} in
-    *@*) plain=no ;;
+    # Empty: curl reads http:///user:password@host as that host, with those credentials.
+    "" | *@*) plain=no ;;
   esac
   if [ "$plain" = no ]; then
     echo "the URL from the API is not a plain http(s) URL" >"$work/reason"
@@ -162,18 +165,23 @@ api create_upload POST "/reviews/$review_id/media?application_id=$app" \
   "{\"kind\": \"image\", \"content_type\": \"image/png\", \"size_bytes\": $size}"
 media_id=$(field 'd["data"]["media"]["id"]')
 upload_url=$(field 'd["data"]["upload"]["url"]')
+seen="$seen"$'\n'"$upload_url"
 put_args=(-X PUT --data-binary "@$work/photo.png")
 # The upload headers, one "Name: value" line each, through a file and a read loop because stock
 # macOS ships bash 3.2. A name that is not an HTTP token, or a value with a line break, fails
 # create_upload: it could add a header of the API's choosing, or start a line with @, which
-# curl -H reads as a file of headers to send. put_args is never empty, so no empty array is
-# expanded under set -u (bash before 4.4 refuses that).
+# curl -H reads as a file of headers to send. So does a header that frames or routes the request:
+# curl sets those, and upload.headers never holds Content-Length (docs/spec.md 7.3). put_args is
+# never empty, so no empty array is expanded under set -u (bash before 4.4 refuses that).
 if ! python3 -I -c 'import json, re, sys
+framing = {"content-length", "transfer-encoding", "host", "connection"}
 for name, value in json.load(open(sys.argv[1]))["data"]["upload"]["headers"].items():
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or re.search(r"[\r\n\0]", str(value)):
         sys.exit(1)
+    if name.lower() in framing:
+        sys.exit(1)
     print(f"{name}: {value}")' "$work/body" >"$work/put-headers" 2>/dev/null; then
-  echo "the upload headers are missing or not Name: value pairs" >"$work/reason"
+  echo "the upload headers are missing, malformed or set a framing header" >"$work/reason"
   fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
 fi
 while IFS= read -r header; do
@@ -183,6 +191,7 @@ signed upload_put "$work/put-response" "$upload_url" "${put_args[@]}"
 api complete POST "/reviews/$review_id/media/$media_id/complete?application_id=$app" '{}'
 api read_review GET "/reviews/$review_id?application_id=$app"
 url=$(field 'next(m["url"] for m in d["data"]["media"] if m["id"] == a[0])' "$media_id")
+seen="$seen"$'\n'"$url"
 signed media_fetch "$work/served.png" "$url"
 problem=""
 if [ "$signed_status" != 200 ]; then

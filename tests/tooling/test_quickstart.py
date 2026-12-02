@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -33,6 +34,8 @@ UPLOAD_TOKEN = "upload-token-secret"
 MEDIA_TOKEN = "media-token-secret"
 SIGNATURE = "f00dfacesignature"
 SECRETS = (UPLOAD_TOKEN, MEDIA_TOKEN, SIGNATURE)
+# How long a "stall" answer holds its connection: past any test's curl time limit.
+STALL = 3
 
 
 def envelope(code: str, message: str, request_id: str, details: dict | None = None) -> bytes:
@@ -53,9 +56,10 @@ class FakeApi:
     """The octoreview endpoints the scripts call, with one route's answer replaceable.
 
     `answers[route]` is `(status, headers, body)`, "drop" to close the connection without a
-    reply, "hints" to send only a 103 Early Hints block and close, or "truncate" to send half of
-    the usual 200 and close. A header named "_raw" is a list
-    of header lines sent as written; "_early" is a list sent first in a 103 Early Hints block.
+    reply, "hints" to send only a 103 Early Hints block and close, "truncate" to send part of the
+    usual 200 and close, or "stall" to send that part and hold the connection (STALL seconds at
+    most, or until `close`). A header named "_raw" is a list of header lines sent as written;
+    "_early" is a list sent first in a 103 Early Hints block.
     Routes: health, create_review, create_upload, upload_put, complete, rating, review, photo,
     delete_media, delete_review.
     """
@@ -70,6 +74,8 @@ class FakeApi:
         self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
         self.media = media
         self.uploaded = b""
+        # Set by close: a stalled answer then lets its connection go.
+        self.released = threading.Event()
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -97,6 +103,7 @@ class FakeApi:
         self.thread.start()
 
     def close(self) -> None:
+        self.released.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -157,7 +164,7 @@ class FakeApi:
             request.end_headers()
             request.close_connection = True
             return
-        if answer == "truncate":
+        if answer in ("truncate", "stall"):
             # curl writes what arrived, then fails: the body is part of a good response.
             _, _, full = self.default(route)
             request.send_response(200)
@@ -165,6 +172,9 @@ class FakeApi:
             request.send_header("Content-Length", str(len(full) + 64))
             request.end_headers()
             request.wfile.write(full)
+            if answer == "stall":
+                request.wfile.flush()
+                self.released.wait(STALL)
             request.close_connection = True
             return
         status, headers, payload = answer
@@ -1117,4 +1127,31 @@ def test_the_smoke_test_prints_no_response_but_its_own(fake_api, tmp_path, answe
 
     assert result.returncode == 1
     assert "smoke-upload: FAILED at read_review (HTTP 000" in result.stderr
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("script", "route", "step"),
+    [
+        ("quickstart.sh", "photo", "photo_get"),
+        ("smoke-upload.sh", "photo", "media_fetch"),
+        ("smoke-upload.sh", "review", "read_review"),
+    ],
+)
+def test_a_stalled_transfer_fails_its_step_at_the_time_limit(
+    fake_api, tmp_path, script, route, step
+):
+    # -q drops a max-time set in ~/.curlrc, so the scripts bound every request themselves.
+    api = fake_api()
+    api.answers[route] = "stall"
+
+    started = time.monotonic()
+    result = run(script, api, tmp_path, OCTOREVIEW_CURL_MAX_TIME="1")
+
+    assert time.monotonic() - started < STALL
+    assert result.returncode == 1
+    lines = result.stderr.splitlines()
+    name = script.removesuffix(".sh")
+    assert lines[0] == f"{name}: FAILED at {step} (HTTP 000, request id req-{route})"
+    assert lines[1].startswith("  curl: (28) ")
     assert_no_secrets(result.stderr + result.stdout)

@@ -51,10 +51,11 @@ OCTOREVIEW_BASE_URL=https://reviews.example.com OCTOREVIEW_API_KEY=... \
 OCTOREVIEW_TENANT_ID=example OCTOREVIEW_SMOKE_APPLICATION_ID=smoke scripts/smoke-upload.sh
 ```
 
-Run it after each deployment and from your monitoring on a schedule. A failed `upload_put` or
-`media_fetch` points at the bucket (CORS, credentials, a presign host the network cannot reach);
-`check_storage` from a pod narrows it down. The CI `compose-quickstart` job runs it against the
-compose stack on both backends.
+Each request may take `OCTOREVIEW_CURL_MAX_TIME` seconds (default 60); a stalled one fails its
+step with curl's timeout. Run it after each deployment and from your monitoring on a schedule.
+A failed `upload_put` or `media_fetch` points at the bucket (CORS, credentials, a presign host
+the network cannot reach); `check_storage` from a pod narrows it down. The CI
+`compose-quickstart` job runs it against the compose stack on both backends.
 
 ## Alerts
 

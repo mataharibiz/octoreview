@@ -66,7 +66,10 @@ reason() {
 }
 
 # Every curl starts with -q (ignore ~/.curlrc, whose `verbose` would print the Authorization header)
-# and -g (no URL globbing, whose errors print the whole URL).
+# and -g (no URL globbing, whose errors print the whole URL), then $limits: -q also drops a
+# `max-time` set there, and a stalled transfer must still end. A request may take
+# OCTOREVIEW_CURL_MAX_TIME seconds (default 60), its connection 10 of them.
+limits=(--connect-timeout 10 --max-time "${OCTOREVIEW_CURL_MAX_TIME:-60}")
 
 # api STEP METHOD PATH [JSON] -> the response body in $work/body; fails the step on a non-2xx.
 # last_step and last_code name the response for `field`.
@@ -78,7 +81,8 @@ api() {
   # A connection error leaves curl's -o file as it was: clear the last step's response first.
   rm -f "$work/body" "$work/headers" "$work/curl-error"
   last_step=$step
-  if last_code=$(curl -q -g "${args[@]}" "$base/api/v1$path" 2>"$work/curl-error"); then
+  if last_code=$(curl -q -g "${limits[@]}" "${args[@]}" "$base/api/v1$path" \
+    2>"$work/curl-error"); then
     status=$last_code
   else
     # The transfer failed. What curl wrote may be part of a good response, such as the review with
@@ -136,7 +140,7 @@ signed() {
   # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the photo passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
   # curl's own errors go through `reason` too: some name the URL.
-  if code=$(curl -q -g -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
+  if code=$(curl -q -g "${limits[@]}" -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
     ${1+"$@"} --url "$url" 2>"$work/curl-error"); then
     signed_status=$code
   else

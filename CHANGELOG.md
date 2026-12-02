@@ -106,7 +106,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credentials, `Content-Length` or a line curl would read as a file of headers). Neither script
   prints `OCTOREVIEW_BASE_URL` (it can hold a gateway's `user:password`), and both ignore
   `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
-  `http_proxy` or `https_proxy` instead.
+  `http_proxy` or `https_proxy` instead. Every request is bounded instead of a `max-time` set
+  there: `OCTOREVIEW_CURL_MAX_TIME` seconds (default 60), 10 of them to connect.
 
 ## [1.0.0] - 2026-11-26
 

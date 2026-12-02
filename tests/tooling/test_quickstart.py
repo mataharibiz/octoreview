@@ -60,9 +60,14 @@ class FakeApi:
     """
 
     def __init__(
-        self, presigned: bool = False, photo_base: str | None = None, photo_query: str = ""
+        self,
+        presigned: bool = False,
+        photo_base: str | None = None,
+        photo_query: str = "",
+        media: str = MEDIA,
     ):
         self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
+        self.media = media
         self.uploaded = b""
         api = self
 
@@ -101,12 +106,16 @@ class FakeApi:
             ("POST", f"{v1}/reviews"): "create_review",
             ("POST", f"{v1}/reviews/{REVIEW}/media"): "create_upload",
             ("PUT", f"{v1}/media-uploads/{UPLOAD_TOKEN}"): "upload_put",
-            ("POST", f"{v1}/reviews/{REVIEW}/media/{MEDIA}/complete"): "complete",
             ("GET", f"{v1}/entities/{ENTITY}/rating"): "rating",
             ("GET", f"{v1}/reviews/{REVIEW}"): "review",
             ("GET", self.photo_path): "photo",
         }
-        return "delete" if method == "DELETE" else routes[(method, path)]
+        if method == "DELETE":
+            return "delete"
+        # Any media id: one test's id is not a valid path segment.
+        if method == "POST" and path.startswith(f"{v1}/reviews/{REVIEW}/media/"):
+            return "complete"
+        return routes[(method, path)]
 
     def default(self, route: str) -> tuple[int, dict[str, str], bytes]:
         def data(payload: dict, status: int = 200) -> tuple[int, dict[str, str], bytes]:
@@ -117,11 +126,11 @@ class FakeApi:
             "url": f"{self.base}/api/v1/media-uploads/{UPLOAD_TOKEN}",
             "headers": {"Content-Type": "image/png"},
         }
-        media = {"id": MEDIA, "status": "ready", "url": self.photo_url}
+        media = {"id": self.media, "status": "ready", "url": self.photo_url}
         return {
             "health": lambda: data({"status": "ok"}),
             "create_review": lambda: data({"id": REVIEW, "entity_id": ENTITY}, 201),
-            "create_upload": lambda: data({"media": {"id": MEDIA}, "upload": upload}, 201),
+            "create_upload": lambda: data({"media": {"id": self.media}, "upload": upload}, 201),
             "upload_put": lambda: (204, {}, b""),
             "complete": lambda: data(media),
             "rating": lambda: data({"rating_average": 5.0, "rating_count": 1}),
@@ -196,6 +205,7 @@ def run(script: str, api: FakeApi, tmp_path: Path, **env: str) -> subprocess.Com
         capture_output=True,
         text=True,
         env={**os.environ, "NO_PROXY": "*", "no_proxy": "*", **env},
+        cwd=tmp_path,
         timeout=60,
         check=False,
     )
@@ -470,7 +480,14 @@ def test_a_proxys_connect_block_gives_no_request_id(fake_api, tmp_path, tunnel_p
 
 
 @pytest.mark.parametrize(
-    "value", ["https://photo.test/x?X-Amz-Signature=abc", "/api/v1/media-files/abc", "a b"]
+    "value",
+    [
+        "https://photo.test/x?X-Amz-Signature=abc",
+        "/api/v1/media-files/abc",
+        "a b",
+        "ork_test_key",  # the API key
+        SIGNATURE,  # the URL's own signature
+    ],
 )
 def test_a_request_id_that_is_not_an_id_is_not_printed(fake_api, tmp_path, value):
     api = fake_api(presigned=True)
@@ -614,9 +631,11 @@ def test_an_api_reply_that_is_not_an_error_envelope_is_not_printed(fake_api, tmp
     assert_no_secrets(result.stderr + result.stdout)
 
 
-def test_a_success_without_the_expected_value_names_its_step(fake_api, tmp_path):
+@pytest.mark.parametrize("media", [[], [{"id": MEDIA, "url": None}]])
+def test_a_success_without_the_expected_value_names_its_step(fake_api, tmp_path, media):
+    # url null is a valid reply (not visible, or not signable); the photo step never runs.
     api = fake_api()
-    api.answers["review"] = (200, {}, json.dumps({"data": {"id": REVIEW, "media": []}}).encode())
+    api.answers["review"] = (200, {}, json.dumps({"data": {"id": REVIEW, "media": media}}).encode())
 
     result = run("quickstart.sh", api, tmp_path)
 
@@ -624,6 +643,67 @@ def test_a_success_without_the_expected_value_names_its_step(fake_api, tmp_path)
         "quickstart: FAILED at review (HTTP 200, request id req-review)",
         '  the response has no d["data"]["media"][0]["url"]',
     ]
+
+
+def test_the_smoke_test_names_a_null_media_url(fake_api, tmp_path):
+    api = fake_api()
+    media = [{"id": MEDIA, "url": None}]
+    api.answers["review"] = (200, {}, json.dumps({"data": {"id": REVIEW, "media": media}}).encode())
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[0] == (
+        "smoke-upload: FAILED at read_review (HTTP 200, request id req-review)"
+    )
+
+
+def test_the_smoke_test_reads_a_media_id_as_data(fake_api, tmp_path):
+    # Spliced into the lookup expression, this id ran as Python on the operator's machine.
+    api = fake_api(media='x"or__import__("os").mkdir("pwned")or"')
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "pwned").exists()
+
+
+def test_json_details_keep_x_amz_values_out(fake_api, tmp_path):
+    api = fake_api()
+    details = {"X-Amz-Credential": "AKIAEXAMPLE/20261201/us-east-1/s3/aws4_request"}
+    api.answers["create_review"] = (
+        400,
+        {"Content-Type": "application/json"},
+        envelope("bad_request", "Rejected.", "req-create_review", details),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[2] == '  details: {"X-Amz-Credential": "<masked>"}'
+
+
+def test_tags_in_a_page_that_is_not_an_error_document_are_not_printed(fake_api, tmp_path):
+    api = fake_api(presigned=True)
+    page = b"<html><body><Code>Leaked</Code><Message>Leaked too</Message></body></html>"
+    api.answers["photo"] = (403, {"Content-Type": "text/html"}, page)
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.stderr.splitlines()[1:] == [
+        f"  the response is not an error envelope ({len(page)} bytes)"
+    ]
+
+
+def test_a_malformed_signed_url_still_gets_a_clean_report(fake_api, tmp_path):
+    api = fake_api()
+    upload = {"media": {"id": MEDIA}, "upload": {"url": "http://[bad", "headers": {}}}
+    api.answers["create_upload"] = (201, {}, json.dumps({"data": upload}).encode())
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    lines = result.stderr.splitlines()
+    assert lines[0] == "quickstart: FAILED at upload_put (HTTP 000, request id -)"
+    assert lines[1].startswith("  curl: (3)")
+    assert "Traceback" not in result.stderr
 
 
 def test_the_smoke_test_names_a_success_without_the_upload_headers(fake_api, tmp_path):

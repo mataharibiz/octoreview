@@ -92,8 +92,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `X-Amz-*` values echoed in an error are masked. `scripts/smoke-upload.sh` now gives the request
   id and the store's reason for a failed `upload_put` or `media_fetch` (it printed
   `HTTP <status> from the upload URL's host`), and both scripts name the step whose successful
-  reply lacks a value they read. Both now ignore `~/.curlrc`, whose `verbose` printed the
-  `Authorization` header; set a proxy through `http_proxy` or `https_proxy` instead.
+  reply lacks a value they read or holds `null` there, such as a media `url` that could not be
+  signed. `scripts/smoke-upload.sh` no longer evaluates the media id from a response as Python
+  code, and neither script lets a URL from a response reach curl's option parser. Both now ignore
+  `~/.curlrc`, whose `verbose` printed the `Authorization` header; set a proxy through
+  `http_proxy` or `https_proxy` instead.
 
 ## [1.0.0] - 2026-11-26
 

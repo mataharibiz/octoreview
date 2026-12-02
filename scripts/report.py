@@ -7,9 +7,9 @@ or media token, or a presigned signature (docs/operations.md, "Token paths in lo
     report.py request-id HEADERS CODE   the request id of the response curl reported as CODE
     report.py reason BODY CURL_ERRORS   one masked line per cause
 
-`reason` also masks every value listed in the REPORT_SECRETS environment variable, one per line
-(the API key, the signed URL the step called, whose long path segments and query values it masks
-on their own too).
+Both keep out every value listed in the REPORT_SECRETS environment variable, one per line: the API
+key, and the signed URL the step called, whose long path segments and query values count on their
+own too.
 """
 
 from __future__ import annotations
@@ -28,7 +28,10 @@ REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
 ID_HEADER = re.compile(r"x-(?:amz-)?request-id:[ \t]*(.*)", re.IGNORECASE)
 URL = re.compile(r"[A-Za-z][\w+.-]*://\S+")
 TOKEN_PATH = re.compile(r"/media-(files|uploads)/[^\s\"'<>]+")
-AMZ_VALUE = re.compile(r"(X-Amz-[\w-]+)=[^&\s\"'<>]*", re.IGNORECASE)
+# X-Amz-Signature=..., or "X-Amz-Credential": "..." in a JSON body.
+AMZ_VALUE = re.compile(r"(X-Amz-[\w-]+)([\"']?\s*[=:]\s*[\"']?)[^&\s\"'<>,}]*", re.IGNORECASE)
+# An S3-style error document (AWS, the S3-compatible stores, GCS and Azure use the same shape).
+XML_ERROR = re.compile(r"\s*(?:<\?xml[^>]*\?>\s*)?<Error>(.*)</Error>\s*", re.DOTALL)
 # A token or signature however it is spelled: a long run with a digit in it.
 OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
 # Shorter URL parts ("api", "v1", a file name) are words, not secrets.
@@ -40,12 +43,13 @@ def read(path: str) -> bytes:
     return Path(path).read_bytes() if os.path.exists(path) else b""
 
 
-def request_id(headers: str, code: str) -> str:
+def request_id(headers: str, code: str, masked: list[str]) -> str:
     """The id of the response curl reported as CODE, or "-".
 
     curl -D writes every header block it read: a proxy's CONNECT answer, 100 Continue, 103 Early
     Hints, then the response. The step's own block is the last one with CODE. There is none when
-    the transfer died before a final response: curl then reports 000, or the 1xx it last read.
+    the transfer died before a final response: curl then reports 000, or the 1xx it last read. An
+    id that holds, or is part of, a value in MASKED is not printed either.
     """
     if code.startswith("1"):
         return "-"
@@ -59,7 +63,11 @@ def request_id(headers: str, code: str) -> str:
             if match:
                 blocks[-1]["id"] = match.group(1).strip()
     own = [block["id"] for block in blocks if block["status"] == code]
-    return own[-1] if own and REQUEST_ID.fullmatch(own[-1]) else "-"
+    if not own or not REQUEST_ID.fullmatch(own[-1]):
+        return "-"
+    rid = own[-1]
+    leaks = any(secret in rid or (len(rid) >= 8 and rid in secret) for secret in masked)
+    return "-" if leaks else rid
 
 
 def decoded(text: str) -> str | None:
@@ -75,7 +83,10 @@ def decoded(text: str) -> str | None:
 def secrets() -> list[str]:
     values = []
     for value in os.environ.get("REPORT_SECRETS", "").splitlines():
-        url = urlsplit(value)
+        try:
+            url = urlsplit(value)
+        except ValueError:  # not a URL after all (an invalid authority): masked whole
+            url = urlsplit("")
         if url.scheme and url.netloc:
             parts = url.path.split("/") + [v for _, v in parse_qsl(url.query, True)]
             values += [part for part in parts if len(part) >= SECRET_PART]
@@ -91,7 +102,7 @@ def safe(text: str, masked: list[str]) -> str:
         return "the reason is encoded too deeply to print"
     plain = URL.sub("<url>", plain)
     plain = TOKEN_PATH.sub(r"/media-\1/<token>", plain)
-    plain = AMZ_VALUE.sub(r"\1=<masked>", plain)
+    plain = AMZ_VALUE.sub(r"\1\2<masked>", plain)
     for secret in masked:
         plain = plain.replace(secret, "<masked>")
     plain = OPAQUE.sub(lambda run: "<masked>" if re.search(r"\d", run[0]) else run[0], plain)
@@ -108,9 +119,10 @@ def reasons(body: bytes, curl_error: str) -> list[str]:
         if error.get("details"):
             lines.append(f"details: {json.dumps(error['details'], sort_keys=True)}")
     except (ValueError, KeyError, TypeError, AttributeError):
-        text = body.decode("utf-8", "replace")
-        code = re.search(r"<Code>([^<]{1,64})</Code>", text)
-        message = re.search(r"<Message>([^<]{1,500})</Message>", text)
+        document = XML_ERROR.fullmatch(body.decode("utf-8-sig", "replace"))
+        inner = document[1] if document else ""
+        code = re.search(r"<Code>([^<]{1,64})</Code>", inner)
+        message = re.search(r"<Message>([^<]{1,500})</Message>", inner)
         if code:
             lines.append(code[1] + (f": {message[1]}" if message else ""))
         elif body:
@@ -122,7 +134,7 @@ def reasons(body: bytes, curl_error: str) -> list[str]:
 
 def main(argv: list[str]) -> None:
     if len(argv) == 4 and argv[1] == "request-id":
-        print(request_id(argv[2], argv[3]))
+        print(request_id(argv[2], argv[3], secrets()))
     elif len(argv) == 4 and argv[1] == "reason":
         masked = secrets()
         curl_error = read(argv[3]).decode("utf-8", "replace").strip()

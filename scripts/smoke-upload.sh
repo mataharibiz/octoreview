@@ -39,12 +39,17 @@ fail() {
   fi
   exit 1
 }
-# request_id HEADERS CODE: the X-Request-Id (or a store's x-amz-request-id) of the response curl
-# reported as CODE, or "-".
-request_id() { python3 -I "$report" request-id "$1" "$2" 2>/dev/null || echo -; }
-# reason BODY CURL_ERRORS [URL]: why the step failed, one masked line per cause, into stdout.
+# request_id HEADERS CODE [URL]: the X-Request-Id (or a store's x-amz-request-id) of the response
+# curl reported as CODE, or "-".
+request_id() {
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" request-id "$1" "$2" \
+    2>/dev/null || echo -
+}
+# reason BODY CURL_ERRORS [URL]: why the step failed, one masked line per cause, into stdout. Its
+# own failure prints a fixed line: a traceback could quote what it was reading.
 reason() {
-  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" || true
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" \
+    2>/dev/null || echo "the reason could not be read"
 }
 
 # api STEP METHOD PATH [JSON]: the body lands in $work/body; a non-2xx fails STEP. last_step and
@@ -71,10 +76,14 @@ api() {
     fail "$step" "$status" "$(request_id "$work/headers" "$last_code")" "$work/reason"
   fi
 }
-# field EXPR: EXPR over the last API response (d); a response without it fails that step.
+# field EXPR [ARG...]: EXPR over the last API response (d) and the ARGs (a, as data: a value from a
+# response never becomes code). A response without the value, or with null, fails that step.
 field() {
-  if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' \
-    "$work/body" "$1" 2>/dev/null; then
+  if ! python3 -I -c 'import json, sys
+value = eval(sys.argv[2], {"d": json.load(open(sys.argv[1])), "a": sys.argv[3:]})
+if value is None:
+    sys.exit(1)
+print(value)' "$work/body" "$@" 2>/dev/null; then
     echo "the response has no $1" >"$work/reason"
     fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
   fi
@@ -86,15 +95,16 @@ signed() {
   local step=$1 out=$2 url=$3 code
   shift 3
   rm -f "$out" "$work/signed-headers" "$work/curl-error"
+  # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the fetch passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
   if code=$(curl -q -g -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
-    ${1+"$@"} "$url" 2>"$work/curl-error"); then
+    ${1+"$@"} --url "$url" 2>"$work/curl-error"); then
     signed_status=$code
   else
     signed_status=000
     rm -f "$out"
   fi
-  signed_id=$(request_id "$work/signed-headers" "$code")
+  signed_id=$(request_id "$work/signed-headers" "$code" "$url")
   if [ "${signed_status:0:1}" != 2 ]; then
     reason "$out" "$work/curl-error" "$url" >"$work/reason"
     fail "$step" "$signed_status" "$signed_id" "$work/reason"
@@ -149,7 +159,7 @@ done <"$work/put-headers"
 signed upload_put "$work/put-response" "$upload_url" "${put_args[@]}"
 api complete POST "/reviews/$review_id/media/$media_id/complete?application_id=$app" '{}'
 api read_review GET "/reviews/$review_id?application_id=$app"
-url=$(field 'next(m["url"] for m in d["data"]["media"] if m["id"] == "'"$media_id"'")')
+url=$(field 'next(m["url"] for m in d["data"]["media"] if m["id"] == a[0])' "$media_id")
 signed media_fetch "$work/served.png" "$url"
 problem=""
 if [ "$signed_status" != 200 ]; then

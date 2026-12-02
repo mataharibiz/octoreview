@@ -34,12 +34,17 @@ fail() {
   exit 1
 }
 
-# request_id HEADERS CODE: the X-Request-Id (or a store's x-amz-request-id) of the response curl
-# reported as CODE, or "-".
-request_id() { python3 -I "$report" request-id "$1" "$2" 2>/dev/null || echo -; }
-# reason BODY CURL_ERRORS [URL]: why the step failed, one masked line per cause, into stdout.
+# request_id HEADERS CODE [URL]: the X-Request-Id (or a store's x-amz-request-id) of the response
+# curl reported as CODE, or "-".
+request_id() {
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" request-id "$1" "$2" \
+    2>/dev/null || echo -
+}
+# reason BODY CURL_ERRORS [URL]: why the step failed, one masked line per cause, into stdout. Its
+# own failure prints a fixed line: a traceback could quote what it was reading.
 reason() {
-  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" || true
+  REPORT_SECRETS="$OCTOREVIEW_API_KEY"$'\n'"${3:-}" python3 -I "$report" reason "$1" "$2" \
+    2>/dev/null || echo "the reason could not be read"
 }
 
 # Every curl starts with -q (ignore ~/.curlrc, whose `verbose` would print the Authorization header)
@@ -73,10 +78,14 @@ api() {
   fi
 }
 
-# field EXPR: EXPR over the last API response (d); a response without it fails that step.
+# field EXPR [ARG...]: EXPR over the last API response (d) and the ARGs (a, as data: a value from a
+# response never becomes code). A response without the value, or with null, fails that step.
 field() {
-  if ! python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(eval(sys.argv[2], {"d": d}))' \
-    "$work/body" "$1" 2>/dev/null; then
+  if ! python3 -I -c 'import json, sys
+value = eval(sys.argv[2], {"d": json.load(open(sys.argv[1])), "a": sys.argv[3:]})
+if value is None:
+    sys.exit(1)
+print(value)' "$work/body" "$@" 2>/dev/null; then
     echo "the response has no $1" >"$work/reason"
     fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
   fi
@@ -89,16 +98,17 @@ signed() {
   local step=$1 out=$2 url=$3 code
   shift 3
   rm -f "$out" "$work/signed-headers" "$work/curl-error"
+  # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the photo passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
   # curl's own errors go through `reason` too: some name the URL.
   if code=$(curl -q -g -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
-    ${1+"$@"} "$url" 2>"$work/curl-error"); then
+    ${1+"$@"} --url "$url" 2>"$work/curl-error"); then
     signed_status=$code
   else
     signed_status=000
     rm -f "$out"
   fi
-  signed_id=$(request_id "$work/signed-headers" "$code")
+  signed_id=$(request_id "$work/signed-headers" "$code" "$url")
   if [ "${signed_status:0:1}" != 2 ]; then
     reason "$out" "$work/curl-error" "$url" >"$work/reason"
     fail "$step" "$signed_status" "$signed_id" "$work/reason"

@@ -60,7 +60,8 @@ def request_id(headers: str, code: str, body: str, masked: list[str]) -> str:
 
     curl -D writes every header block it read: a proxy's CONNECT answer, 100 Continue, 103 Early
     Hints, then the response. The step's own block is the last one with CODE. There is none when
-    the transfer died before a final response: curl then reports 000, or the 1xx it last read.
+    the transfer died before a final response: curl then reports 000, or the 1xx it last read. A
+    proxy that refused the tunnel gave the step's only response: the scripts pass its status.
     Without a usable header (a proxy may strip it, or join two), the error in BODY names the id:
     an API envelope's request_id, or an S3-style document's <RequestId>. An id that holds, or is
     part of, a value in MASKED is not printed either.

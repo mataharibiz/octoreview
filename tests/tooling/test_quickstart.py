@@ -475,9 +475,14 @@ def test_an_interim_block_without_a_final_response_gives_no_request_id(fake_api,
     )
 
 
+ACCEPTED = b"HTTP/1.1 200 Connection established\r\nX-Request-Id: req-proxy\r\n\r\n"
+
+
 @pytest.fixture
-def tunnel_proxy():
-    """A proxy that accepts CONNECT with its own request id, then hangs up before TLS."""
+def tunnel_proxy(request):
+    """A proxy that answers CONNECT with its own request id: by default it accepts, then hangs up
+    before TLS; an indirect parameter is the reply to send instead."""
+    reply = getattr(request, "param", ACCEPTED)
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen()
@@ -488,9 +493,7 @@ def tunnel_proxy():
                 conn, _ = server.accept()
                 with conn:
                     conn.recv(65536)
-                    conn.sendall(
-                        b"HTTP/1.1 200 Connection established\r\nX-Request-Id: req-proxy\r\n\r\n"
-                    )
+                    conn.sendall(reply)
                     conn.recv(65536)
 
     threading.Thread(target=serve, daemon=True).start()
@@ -507,6 +510,31 @@ def test_a_proxys_connect_block_gives_no_request_id(fake_api, tmp_path, tunnel_p
     lines = result.stderr.splitlines()
     assert lines[0] == "quickstart: FAILED at photo_get (HTTP 000, request id -)"
     assert lines[1].startswith("  curl: (35)")
+    assert_no_secrets(result.stderr + result.stdout)
+
+
+@pytest.mark.parametrize(
+    "tunnel_proxy",
+    [b"HTTP/1.1 403 Forbidden\r\nX-Request-Id: req-proxy\r\nContent-Length: 0\r\n\r\n"],
+    ids=["403"],
+    indirect=True,
+)
+@pytest.mark.parametrize(
+    ("script", "step"), [("quickstart.sh", "photo_get"), ("smoke-upload.sh", "media_fetch")]
+)
+def test_a_proxys_refused_connect_names_its_request_id(
+    fake_api, tmp_path, tunnel_proxy, script, step
+):
+    # curl reports the refusal under %{http_connect}; %{http_code} stays 000.
+    api = fake_api(photo_base="https://photo.test")
+    proxy = {"https_proxy": tunnel_proxy, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+
+    result = run(script, api, tmp_path, **proxy)
+
+    assert result.stderr.splitlines()[:2] == [
+        f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id req-proxy)",
+        "  curl: (56) CONNECT tunnel failed, response 403",
+    ]
     assert_no_secrets(result.stderr + result.stdout)
 
 
@@ -1164,70 +1192,38 @@ def test_a_stalled_transfer_fails_its_step_at_the_time_limit(
 
 @pytest.fixture(scope="module")
 def mtls(tmp_path_factory) -> dict[str, Path]:
-    """A CA, a server certificate for 127.0.0.1 and a client certificate, all from that CA."""
+    """Two CAs, and a server certificate for 127.0.0.1 and a client certificate from the first."""
     if not shutil.which("openssl"):
         pytest.skip("needs openssl")
     root = tmp_path_factory.mktemp("mtls")
-    files = {name: root / name for name in ("ca.pem", "ca.key", "server.pem", "server.key")}
-    files |= {"client.pem": root / "client.pem", "client.key": root / "client.key"}
 
-    def openssl(*args: str) -> None:
-        subprocess.run(["openssl", *args], cwd=root, check=True, capture_output=True)
+    def openssl(command: str) -> None:
+        subprocess.run(["openssl", *command.split()], cwd=root, check=True, capture_output=True)
 
-    openssl(
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "2",
-        "-subj",
-        "/CN=test ca",
-        "-keyout",
-        "ca.key",
-        "-out",
-        "ca.pem",
-    )
+    key = "-newkey rsa:2048 -nodes"
+    for ca in ("ca", "other-ca"):
+        openssl(f"req -x509 {key} -days 2 -subj /CN={ca} -keyout {ca}.key -out {ca}.pem")
     (root / "server.ext").write_text("subjectAltName=IP:127.0.0.1\n")
-    for name, extra in (("server", ["-extfile", "server.ext"]), ("client", [])):
+    for name, extra in (("server", "-extfile server.ext"), ("client", "")):
+        openssl(f"req {key} -subj /CN={name} -keyout {name}.key -out {name}.csr")
         openssl(
-            "req",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-subj",
-            f"/CN={name}",
-            "-keyout",
-            f"{name}.key",
-            "-out",
-            f"{name}.csr",
+            f"x509 -req -in {name}.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2"
+            f" -out {name}.pem {extra}"
         )
-        openssl(
-            "x509",
-            "-req",
-            "-in",
-            f"{name}.csr",
-            "-CA",
-            "ca.pem",
-            "-CAkey",
-            "ca.key",
-            "-CAcreateserial",
-            "-days",
-            "2",
-            "-out",
-            f"{name}.pem",
-            *extra,
-        )
-    return files
+    return {path.name: path for path in root.iterdir()}
 
 
-def mtls_api(fake_api, mtls: dict[str, Path]) -> FakeApi:
-    """The API behind an ingress that refuses a connection without a client certificate."""
+def mtls_context(mtls: dict[str, Path]) -> ssl.SSLContext:
+    """An ingress that refuses a connection without a client certificate from the first CA."""
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=str(mtls["ca.pem"]))
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_cert_chain(mtls["server.pem"], mtls["server.key"])
-    return fake_api(tls=context)
+    return context
+
+
+def mtls_api(fake_api, mtls: dict[str, Path]) -> FakeApi:
+    """The API behind that ingress, the photo URL on it too (local storage)."""
+    return fake_api(tls=mtls_context(mtls))
 
 
 @pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
@@ -1262,3 +1258,28 @@ def test_an_mtls_ingress_refuses_a_run_without_the_certificate(
     lines = result.stderr.splitlines()
     assert lines[0] == f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id -)"
     assert lines[1].startswith("  curl: (")
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_the_client_certificate_stays_off_a_store_on_another_origin(
+    fake_api, tmp_path, mtls, script
+):
+    # A store that asks for a certificate from its own CA refuses the API's: it must not see it.
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=str(mtls["other-ca.pem"]))
+    context.verify_mode = ssl.CERT_OPTIONAL
+    context.load_cert_chain(mtls["server.pem"], mtls["server.key"])
+    store = fake_api(presigned=True, tls=context)
+    api = fake_api(presigned=True, photo_base=store.base, tls=mtls_context(mtls))
+    # The store serves what the API received.
+    store.default = lambda route: (200, {"Content-Type": "image/png"}, api.uploaded)
+
+    result = run(
+        script,
+        api,
+        tmp_path,
+        CURL_CA_BUNDLE=str(mtls["ca.pem"]),
+        OCTOREVIEW_CURL_CERT=str(mtls["client.pem"]),
+        OCTOREVIEW_CURL_KEY=str(mtls["client.key"]),
+    )
+
+    assert result.returncode == 0, result.stderr

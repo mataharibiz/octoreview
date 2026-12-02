@@ -12,8 +12,9 @@
 #   OCTOREVIEW_TENANT_ID        the tenant the key is granted
 #   OCTOREVIEW_SMOKE_APPLICATION_ID  a dedicated application for smoke runs (default: smoke)
 #   OCTOREVIEW_CURL_MAX_TIME    seconds each request may take (default: 60)
-#   OCTOREVIEW_CURL_CERT        a client certificate for an mTLS ingress (curl --cert;
-#                               ~/.curlrc is not read), OCTOREVIEW_CURL_KEY its key
+#   OCTOREVIEW_CURL_CERT        a PEM client certificate for an mTLS ingress in front of the API
+#                               (curl --cert; ~/.curlrc is not read), OCTOREVIEW_CURL_KEY its key
+#   CURL_CA_BUNDLE, https_proxy  read by curl itself: export them, in ENV_FILE too
 # Usage: scripts/smoke-upload.sh [ENV_FILE]   (an env file with those variables is sourced first)
 set -euo pipefail
 if [ "${1:-}" ]; then
@@ -44,16 +45,19 @@ fi
 # print the Authorization header), -g (no URL globbing, whose errors print the whole URL,
 # signature included), and time limits, since -q also drops a `max-time` set there and a stalled
 # transfer must still end: a request may take OCTOREVIEW_CURL_MAX_TIME seconds (default 60), its
-# connection 10 of them. -q drops a client certificate set there too: OCTOREVIEW_CURL_CERT
-# (curl's --cert, FILE[:PASSWORD]) and OCTOREVIEW_CURL_KEY give the one an mTLS ingress asks for.
-# The storage host's requests carry it too: TLS shows a certificate only to a server that asks
-# for one, and never sends the key.
+# connection 10 of them.
 curl_opts=(-q -g --connect-timeout 10 --max-time "${OCTOREVIEW_CURL_MAX_TIME:-60}")
+# A request to the API's own origin starts with "${api_opts[@]}" instead: -q drops a client
+# certificate set in ~/.curlrc too, so OCTOREVIEW_CURL_CERT (curl's --cert: a PEM file,
+# FILE[:PASSWORD]) and OCTOREVIEW_CURL_KEY give the one an mTLS ingress in front of the API asks
+# for. A store on another origin never gets it: one that asks for a certificate from its own CA
+# would refuse the connection.
+api_opts=("${curl_opts[@]}")
 if [ -n "${OCTOREVIEW_CURL_CERT:-}" ]; then
-  curl_opts+=(--cert "$OCTOREVIEW_CURL_CERT")
+  api_opts+=(--cert "$OCTOREVIEW_CURL_CERT")
 fi
 if [ -n "${OCTOREVIEW_CURL_KEY:-}" ]; then
-  curl_opts+=(--key "$OCTOREVIEW_CURL_KEY")
+  api_opts+=(--key "$OCTOREVIEW_CURL_KEY")
 fi
 work=$(mktemp -d)
 review_id=""
@@ -85,21 +89,43 @@ reason() {
     python3 -I "$report" reason "$1" "$2" 2>/dev/null || echo "the reason could not be read"
 }
 
+# answered CODES: the status of the response a request got, from curl's "%{http_code}
+# %{http_connect}": a proxy's refused CONNECT (403, 407) when nothing came through the tunnel.
+answered() {
+  local code=${1%% *} connect=${1##* }
+  case $code:$connect in
+    000:2??) echo "$code" ;;
+    000:[1-9]??) echo "$connect" ;;
+    *) echo "$code" ;;
+  esac
+}
+# same_origin URL: whether URL has OCTOREVIEW_BASE_URL's scheme, host and port.
+same_origin() {
+  python3 -I -c 'import sys
+from urllib.parse import urlsplit
+def origin(url):
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname, parts.port or {"http": 80, "https": 443}.get(scheme)
+sys.exit(origin(sys.argv[1]) != origin(sys.argv[2]))' "$base" "$1" 2>/dev/null
+}
 # api STEP METHOD PATH [JSON]: the body lands in $work/body; a non-2xx fails STEP. last_step and
 # last_code name the response for `field`.
 api() {
-  local step=$1 method=$2 path=$3 data=${4:-} status
-  local args=(-sS -o "$work/body" -D "$work/headers" -w '%{http_code}' -X "$method"
+  local step=$1 method=$2 path=$3 data=${4:-} status codes failed=""
+  local args=(-sS -o "$work/body" -D "$work/headers" -w '%{http_code} %{http_connect}'
+    -X "$method"
     -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
   # A connection error leaves curl's -o file as it was, and the last step's body can hold a signed
   # URL (docs/operations.md, "Token paths in logs"): clear it first.
   rm -f "$work/body" "$work/headers" "$work/curl-error"
   last_step=$step
-  if last_code=$(curl "${curl_opts[@]}" "${args[@]}" "$base/api/v1$path" \
-    2>"$work/curl-error"); then
-    status=$last_code
-  else
+  codes=$(curl "${api_opts[@]}" "${args[@]}" "$base/api/v1$path" 2>"$work/curl-error") ||
+    failed=yes
+  last_code=$(answered "$codes")
+  status=$last_code
+  if [ -n "$failed" ]; then
     # The transfer failed. What curl wrote may be part of a good response that carries a signed
     # URL, so none of it prints.
     status=000
@@ -126,7 +152,7 @@ print(value)' "$work/body" "$@" 2>/dev/null; then
 # OUT, its status in $signed_status and its request id in $signed_id. A non-2xx fails STEP with a
 # reason; neither the URL nor the body prints.
 signed() {
-  local step=$1 out=$2 url=$3 code
+  local step=$1 out=$2 url=$3 code codes failed="" opts
   shift 3
   rm -f "$out" "$work/signed-headers" "$work/curl-error"
   # Only a plain http(s) URL: curl 8.13+ reads `--url @FILE` as a list of URLs (@- waits on
@@ -146,10 +172,16 @@ signed() {
   fi
   # --url: the URL comes from a response, and must not reach curl's option parser.
   # ${1+"$@"}: the fetch passes no curl arguments, and bash 3.2 under set -u refuses a bare "$@".
-  if code=$(curl "${curl_opts[@]}" -sS -o "$out" -D "$work/signed-headers" -w '%{http_code}' \
-    ${1+"$@"} --url "$url" 2>"$work/curl-error"); then
-    signed_status=$code
-  else
+  opts=("${curl_opts[@]}")
+  if same_origin "$url"; then
+    # Local storage: the URL is the API's own, behind the same ingress.
+    opts=("${api_opts[@]}")
+  fi
+  codes=$(curl "${opts[@]}" -sS -o "$out" -D "$work/signed-headers" \
+    -w '%{http_code} %{http_connect}' ${1+"$@"} --url "$url" 2>"$work/curl-error") || failed=yes
+  code=$(answered "$codes")
+  signed_status=$code
+  if [ -n "$failed" ]; then
     signed_status=000
     rm -f "$out"
   fi
@@ -165,12 +197,12 @@ cleanup() {
   # After a failed step: best effort, and quiet (-s without -S), since that step's report is the
   # verdict. A passing run has already deleted both through `api` and cleared the ids.
   if [ -n "$media_id" ]; then
-    curl "${curl_opts[@]}" -s -o /dev/null -X DELETE \
+    curl "${api_opts[@]}" -s -o /dev/null -X DELETE \
       -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id/media/$media_id?application_id=$app" || true
   fi
   if [ -n "$review_id" ]; then
-    curl "${curl_opts[@]}" -s -o /dev/null -X DELETE \
+    curl "${api_opts[@]}" -s -o /dev/null -X DELETE \
       -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
       "$base/api/v1/reviews/$review_id?application_id=$app" || true
   fi

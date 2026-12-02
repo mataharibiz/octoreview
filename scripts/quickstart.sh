@@ -70,8 +70,10 @@ api() {
   fi
   if [ "${status:0:1}" != 2 ]; then
     if [ "$status" = 401 ]; then
-      # Each path has its own database, so a key seeded by one is unknown to the other.
-      hint="the key in $env_file is not live on $base; with Docker run make dev-env, without Docker restart make run"
+      # Each path has its own database, so a key seeded by one is unknown to the other. No URL:
+      # OCTOREVIEW_BASE_URL may hold a gateway's user:password.
+      hint="the key in $env_file is not live on its OCTOREVIEW_BASE_URL;"
+      hint="$hint with Docker run make dev-env, without Docker restart make run"
     fi
     reason "$work/body" "$work/curl-error" >"$work/reason"
     fail "$step" "$status" "$(request_id "$work/headers" "$last_code")" "$work/reason" "$hint"
@@ -151,8 +153,16 @@ put_args=(-X PUT --data-binary "@$work/photo.png")
 # empty array is expanded under set -u (bash before 4.4 refuses that).
 field '"\n".join(f"{k}: {v}" for k, v in d["data"]["upload"]["headers"].items())' \
   >"$work/put-headers"
+# Each line must be "Name: value": a value with a line break could start a line with @, which
+# curl -H reads as a file of headers to send. A variable keeps the regex portable to bash 3.2.
+name_value='^[A-Za-z0-9_.-]+: '
 while IFS= read -r header; do
-  if [ -n "$header" ]; then put_args+=(-H "$header"); fi
+  if [ -z "$header" ]; then continue; fi
+  if ! [[ $header =~ $name_value ]]; then
+    echo "the upload headers are not Name: value lines" >"$work/reason"
+    fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+  fi
+  put_args+=(-H "$header")
 done <"$work/put-headers"
 signed upload_put "$work/put-response" "$upload_url" "${put_args[@]}"
 

@@ -161,8 +161,16 @@ put_args=(-X PUT --data-binary "@$work/photo.png")
 # bash 3.2 (stock macOS); put_args is never empty, so set -u holds on bash < 4.4.
 field '"\n".join(f"{k}: {v}" for k, v in d["data"]["upload"]["headers"].items())' \
   >"$work/put-headers"
+# Each line must be "Name: value": a value with a line break could start a line with @, which
+# curl -H reads as a file of headers to send. A variable keeps the regex portable to bash 3.2.
+name_value='^[A-Za-z0-9_.-]+: '
 while IFS= read -r header; do
-  if [ -n "$header" ]; then put_args+=(-H "$header"); fi
+  if [ -z "$header" ]; then continue; fi
+  if ! [[ $header =~ $name_value ]]; then
+    echo "the upload headers are not Name: value lines" >"$work/reason"
+    fail "$last_step" "$last_code" "$(request_id "$work/headers" "$last_code")" "$work/reason"
+  fi
+  put_args+=(-H "$header")
 done <"$work/put-headers"
 signed upload_put "$work/put-response" "$upload_url" "${put_args[@]}"
 api complete POST "/reviews/$review_id/media/$media_id/complete?application_id=$app" '{}'
@@ -179,4 +187,5 @@ if [ -n "$problem" ]; then
   echo "$problem" >"$work/reason"
   fail media_fetch "$signed_status" "$signed_id" "$work/reason"
 fi
-echo "smoke-upload: ok (review, upload, complete and media fetch against $base; cleaned up)"
+# No URL: OCTOREVIEW_BASE_URL may hold a gateway's user:password.
+echo "smoke-upload: ok (review, upload, complete and media fetch; cleaned up)"

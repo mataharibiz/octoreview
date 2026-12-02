@@ -174,7 +174,9 @@ class FakeApi:
         headers = {"X-Request-Id": f"req-{route}", "Content-Length": str(len(payload)), **headers}
         for name, value in headers.items():
             if name == "_raw":
-                request._headers_buffer.extend(f"{line}\r\n".encode() for line in value)
+                request._headers_buffer.extend(
+                    (line if isinstance(line, bytes) else line.encode()) + b"\r\n" for line in value
+                )
             elif name != "_early" and value is not None:
                 request.send_header(name, value)
         request.end_headers()
@@ -194,10 +196,12 @@ def fake_api():
         server.close()
 
 
-def run(script: str, api: FakeApi, tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+def run(
+    script: str, api: FakeApi, tmp_path: Path, base: str = "", **env: str
+) -> subprocess.CompletedProcess[str]:
     env_file = tmp_path / "dev.env"
     env_file.write_text(
-        f"OCTOREVIEW_BASE_URL={api.base}\nOCTOREVIEW_APPLICATION_ID=app-1\n"
+        f"OCTOREVIEW_BASE_URL={base or api.base}\nOCTOREVIEW_APPLICATION_ID=app-1\n"
         "OCTOREVIEW_API_KEY=ork_test_key\nOCTOREVIEW_TENANT_ID=tenant-a\n"
     )
     return subprocess.run(
@@ -396,8 +400,16 @@ def test_an_echoed_token_path_in_an_api_error_is_masked(fake_api, tmp_path):
     assert_no_secrets(result.stderr + result.stdout)
 
 
-@pytest.mark.parametrize("raw", ["X-Amz-Request-Id:AMZ-TIGHT", "x-amz-request-id: \t AMZ-TIGHT  "])
-def test_the_request_id_reads_any_header_spacing(fake_api, tmp_path, raw):
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("X-Amz-Request-Id:AMZ-TIGHT", "AMZ-TIGHT"),
+        ("x-amz-request-id: \t AMZ-TIGHT  ", "AMZ-TIGHT"),
+        # \x85 is a line break to str.splitlines(), not to HTTP: no valid-looking prefix.
+        (b"x-amz-request-id: AMZ-TIGHT\x85rest", "-"),
+    ],
+)
+def test_the_request_id_reads_any_header_spacing(fake_api, tmp_path, raw, shown):
     api = fake_api(presigned=True)
     api.answers["photo"] = (
         403,
@@ -408,7 +420,7 @@ def test_the_request_id_reads_any_header_spacing(fake_api, tmp_path, raw):
     result = run("quickstart.sh", api, tmp_path)
 
     assert result.stderr.splitlines()[0] == (
-        "quickstart: FAILED at photo_get (HTTP 403, request id AMZ-TIGHT)"
+        f"quickstart: FAILED at photo_get (HTTP 403, request id {shown})"
     )
 
 
@@ -596,6 +608,52 @@ def test_a_401_still_prints_the_error_and_the_key_hint(fake_api, tmp_path):
     ]
     assert lines[2].startswith(f"quickstart: the key in {tmp_path / 'dev.env'} is not live on ")
     assert_no_secrets(result.stderr)
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+def test_credentials_in_the_base_url_are_not_printed(fake_api, tmp_path, script):
+    api = fake_api()
+    api.answers["create_review"] = (
+        401,
+        {"Content-Type": "application/json"},
+        envelope("invalid_api_key", "The API key is not valid.", "req-create_review"),
+    )
+
+    result = run(script, api, tmp_path, base=api.base.replace("://", "://gate:hunter2@"))
+
+    assert result.returncode == 1
+    assert "hunter2" not in result.stderr + result.stdout
+
+
+def test_the_smoke_success_line_prints_no_url(fake_api, tmp_path):
+    api = fake_api()
+
+    result = run("smoke-upload.sh", api, tmp_path, base=api.base.replace("://", "://gate:hunter2@"))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "smoke-upload: ok (review, upload, complete and media fetch; cleaned up)"
+    ]
+
+
+@pytest.mark.parametrize("script", ["quickstart.sh", "smoke-upload.sh"])
+@pytest.mark.parametrize(
+    "headers", [{"Content-Type": "image/png\n@/etc/hostname"}, {"@/etc/hostname": "x"}]
+)
+def test_upload_headers_that_are_not_name_value_lines_fail_the_step(
+    fake_api, tmp_path, script, headers
+):
+    # curl -H @FILE would send FILE's lines to the upload host as headers.
+    api = fake_api()
+    upload = {"media": {"id": MEDIA}, "upload": {"url": f"{api.base}/x", "headers": headers}}
+    api.answers["create_upload"] = (201, {}, json.dumps({"data": upload}).encode())
+
+    result = run(script, api, tmp_path)
+
+    assert result.stderr.splitlines() == [
+        f"{script[:-3]}: FAILED at create_upload (HTTP 201, request id req-create_upload)",
+        "  the upload headers are not Name: value lines",
+    ]
 
 
 def test_an_api_error_prints_its_code_message_and_details(fake_api, tmp_path):

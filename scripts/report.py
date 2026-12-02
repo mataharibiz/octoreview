@@ -54,7 +54,9 @@ def request_id(headers: str, code: str, masked: list[str]) -> str:
     if code.startswith("1"):
         return "-"
     blocks: list[dict[str, str]] = []
-    for line in read(headers).decode("latin-1").splitlines():
+    # Split on HTTP's own line ends: str.splitlines() also breaks at \x85 or \x0c inside a value.
+    for raw in read(headers).split(b"\n"):
+        line = raw.rstrip(b"\r").decode("latin-1")
         if line.startswith("HTTP/"):
             fields = line.split()
             blocks.append({"status": fields[1] if len(fields) > 1 else "", "id": ""})

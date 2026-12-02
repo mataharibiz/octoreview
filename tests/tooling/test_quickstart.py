@@ -1363,3 +1363,16 @@ def test_an_https_proxy_with_a_private_ca_is_trusted_through_its_own_bundle(
         f"{script.removesuffix('.sh')}: FAILED at {step} (HTTP 000, request id req-proxy)",
         "  curl: (56) CONNECT tunnel failed, response 403",
     ]
+
+
+def test_a_database_outage_names_itself_at_the_health_step(fake_api, tmp_path):
+    api = fake_api()
+    down = {"data": {"status": "unavailable", "database": "down"}}
+    api.answers["health"] = (503, {"Content-Type": "application/json"}, json.dumps(down).encode())
+
+    result = run("smoke-upload.sh", api, tmp_path)
+
+    assert result.stderr.splitlines() == [
+        "smoke-upload: FAILED at health (HTTP 503, request id req-health)",
+        "  the readiness check finds the database down",
+    ]

@@ -152,6 +152,14 @@ def safe(text: str, masked: list[str]) -> str:
     return " ".join(plain.split())[:LINE]
 
 
+def database_down(body: bytes) -> bool:
+    """Whether BODY is the readiness check's own 503 (octoreview/api/health.py)."""
+    try:
+        return json.loads(body)["data"]["database"] == "down"
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def reasons(body: bytes, length: int, curl_error: str) -> list[str]:
     """curl's own error, then the code and message of an API error or an S3-style XML error.
 
@@ -164,6 +172,10 @@ def reasons(body: bytes, length: int, curl_error: str) -> list[str]:
         if error.get("details"):
             lines.append(f"details: {json.dumps(error['details'], sort_keys=True)}")
     except (ValueError, KeyError, TypeError, AttributeError):
+        if database_down(body):
+            # Its own words: a gateway's 503 page is not a database outage.
+            lines.append("the readiness check finds the database down")
+            return lines
         document = XML_ERROR.fullmatch(body.decode("utf-8-sig", "replace"))
         inner = document[1] if document else ""
         code = re.search(r"<Code>([^<]{1,64})</Code>", inner)

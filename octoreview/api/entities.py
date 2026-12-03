@@ -16,15 +16,18 @@ from octoreview.core.responses import data_response
 from octoreview.core.validators import entity_type_error, external_id_error, json_object_error
 from octoreview.entities import ratings, selectors, services
 from octoreview.entities.models import POLICY_FIELDS, Entity, ModerationMode
-from octoreview.entities.policy import ceiling_errors
+from octoreview.entities.policy import (
+    MAX_STORAGE_BYTES,
+    MIN_BYTE_LIMIT,
+    ceiling_errors,
+    normalized_content_types,
+)
 from octoreview.media import selectors as media_selectors
 
 # Summaries change only when a review moves: a short private cache, and on the single summary an
 # ETag over the aggregate columns (docs/spec.md section 5.3). The batch POST sends no validators.
 SUMMARY_CACHE_CONTROL = {"Cache-Control": etags.CACHE_CONTROL}
 MAX_BATCH_IDS = 100
-# 2^53 - 1: inside the bigint column, and exact in every SDK language (JS numbers are doubles).
-MAX_STORAGE_BYTES = 2**53 - 1
 
 
 def validation_error(fields: dict) -> DomainError:
@@ -58,8 +61,12 @@ def entity_representation(entity: Entity) -> dict:
 class PolicyOverridesMixin(serializers.Serializer):
     max_images = serializers.IntegerField(min_value=0, required=False, allow_null=True)
     max_videos = serializers.IntegerField(min_value=0, required=False, allow_null=True)
-    max_image_bytes = serializers.IntegerField(min_value=1, required=False, allow_null=True)
-    max_video_bytes = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    max_image_bytes = serializers.IntegerField(
+        min_value=MIN_BYTE_LIMIT, required=False, allow_null=True
+    )
+    max_video_bytes = serializers.IntegerField(
+        min_value=MIN_BYTE_LIMIT, required=False, allow_null=True
+    )
     metadata = serializers.JSONField(required=False)
 
     def validate_metadata(self, value):
@@ -235,8 +242,11 @@ ratings_query.cls.read_only_post = True
 class SettingsSerializer(serializers.Serializer):
     max_images = serializers.IntegerField(min_value=0, allow_null=True)
     max_videos = serializers.IntegerField(min_value=0, allow_null=True)
-    max_image_bytes = serializers.IntegerField(min_value=1, allow_null=True)
-    max_video_bytes = serializers.IntegerField(min_value=1, allow_null=True)
+    max_image_bytes = serializers.IntegerField(min_value=MIN_BYTE_LIMIT, allow_null=True)
+    max_video_bytes = serializers.IntegerField(min_value=MIN_BYTE_LIMIT, allow_null=True)
+    # The field refuses exactly what policy.allowed_content_types_error refuses (an empty list,
+    # an unknown type) in DRF's established wording; tests/test_validation_rules.py holds the
+    # two to the same verdicts.
     allowed_content_types = serializers.ListField(
         child=serializers.ChoiceField(choices=ALL_CONTENT_TYPES), allow_null=True, allow_empty=False
     )
@@ -248,7 +258,7 @@ class SettingsSerializer(serializers.Serializer):
     def validate_allowed_content_types(self, value):
         if value is None:
             return None
-        return sorted(set(value), key=ALL_CONTENT_TYPES.index)
+        return normalized_content_types(value)
 
     def validate(self, attrs):
         errors = ceiling_errors(attrs)

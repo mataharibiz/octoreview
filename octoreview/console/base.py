@@ -320,9 +320,11 @@ class DevCrudMixin(ServiceAdminMixin):
         return [*fields, *self.get_readonly_fields(request, obj)]
 
     def get_readonly_fields(self, request, obj=None):
-        if not dev_crud_enabled() or obj is None:
+        if not dev_crud_enabled():
             return super().get_readonly_fields(request, obj)
-        return self.change_readonly_fields
+        # An add form has no read-only fields, even where the admin's read-only page lists some
+        # (Service clients): Django would drop them from the form and show them empty.
+        return () if obj is None else self.change_readonly_fields
 
     def get_changeform_initial_data(self, request):
         # The demo scope first; a `?field=value` in the URL wins, and typed values win over both.

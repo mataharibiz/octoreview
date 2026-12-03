@@ -9,11 +9,14 @@ trap (console.base.ServiceAdminMixin) catches what slips past.
 
 from __future__ import annotations
 
+import uuid
+
 from django import forms
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.forms.models import construct_instance
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import format_html
 from unfold.widgets import (
     UnfoldAdminBigIntegerFieldWidget,
@@ -22,9 +25,11 @@ from unfold.widgets import (
     UnfoldAdminSelectWidget,
     UnfoldAdminTextareaWidget,
     UnfoldAdminTextInputWidget,
+    UnfoldBooleanSwitchWidget,
 )
 
 from octoreview.console.base import ENTITY_INACTIVE, REVIEW_EXISTS, entity_label
+from octoreview.core.auth import SCOPES
 from octoreview.core.errors import InvalidNamespaceError
 from octoreview.core.media_types import ALL_CONTENT_TYPES
 from octoreview.core.models import NAMESPACE_FIELD_MAX_LENGTH
@@ -47,6 +52,7 @@ from octoreview.entities.policy import (
 )
 from octoreview.lifecycle import transitions
 from octoreview.reviews.models import Review, ReviewStatus
+from octoreview.service_auth.models import ServiceClient, ServiceClientGrant
 
 STALE_FORM = (
     "This {what} changed since you opened it; reload the page to see the current values. "
@@ -557,4 +563,177 @@ class ReviewForm(StaleFormMixin, ConsoleModelForm):
         if existing is not None:
             self.add_error(
                 "author_id", field_error(change_link(REVIEW_EXISTS, existing), "review_exists")
+            )
+
+
+# --- service keys ---------------------------------------------------------------------------------
+
+# The key's client records the form token that minted it (ServiceClientForm).
+FORM_TOKEN_KEY = "console_form_token"
+ONE_GRANT = (
+    "A console key carries one grant, as a manage.py create_service_token key does; a client "
+    "that needs two grants gets two keys."
+)
+
+
+class ServiceClientForm(ScopeIdsMixin, ConsoleModelForm):
+    """A service key with one grant (`create_service_client_token`).
+
+    The grant rules are `create_service_token`'s, and the grant's own `full_clean()` runs before
+    the mint, so the service's grant ValidationError cannot follow a valid form
+    (tests/test_validation_parity.py runs one case table through both). The id pattern and a past
+    expiry are refused here only: the command still accepts them (TODOS ADM-13).
+
+    A one-use token rides in a hidden field, issued when the form renders. The mint stores it on
+    the new client in the same transaction, so the database records its use: a resubmitted form
+    is refused and names the key it already made, while a mint rolled back (a failed key page)
+    leaves the token unused.
+    """
+
+    tenant_id = scope_id_field()
+    application_id = UntrimmedCharField(
+        max_length=100, help_text="Blank: every application of the tenant."
+    )
+    namespace_type = UntrimmedCharField(
+        max_length=NAMESPACE_FIELD_MAX_LENGTH,
+        help_text=(
+            "With namespace id: that one namespace (it needs an application). Both blank, and no "
+            "wildcard: global rows only."
+        ),
+    )
+    namespace_id = UntrimmedCharField(max_length=NAMESPACE_FIELD_MAX_LENGTH)
+    namespace_wildcard = forms.BooleanField(
+        required=False,
+        widget=UnfoldBooleanSwitchWidget,
+        label="Namespace wildcard",
+        help_text="Every namespace and the global rows; leave namespace type and id blank.",
+    )
+    scopes = forms.MultipleChoiceField(
+        choices=[(scope, scope) for scope in sorted(SCOPES)],
+        widget=UnfoldAdminCheckboxSelectMultipleWidget,
+        help_text="At least one.",
+    )
+    form_token = forms.CharField(widget=forms.HiddenInput, required=False, strip=False)
+
+    class Meta:
+        model = ServiceClient
+        fields = ("name", "expires_at")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["tenant_id"].help_text = ONE_GRANT
+        if "expires_at" in self.fields:
+            self.fields["expires_at"].help_text = "Blank: the key does not expire."
+        if not self.is_bound:
+            self.initial["form_token"] = str(uuid.uuid4())
+
+    def clean_application_id(self):
+        value = self.cleaned_data["application_id"]
+        if value is not None:
+            check(scope_id_error(value))
+        return value
+
+    def clean_expires_at(self):
+        value = self.cleaned_data.get("expires_at")
+        if value is not None and value <= timezone.now():
+            raise ValidationError(
+                "Enter a time in the future, or leave it blank for a key that does not expire.",
+                code="expiry_in_past",
+            )
+        return value
+
+    def grant(self) -> dict:
+        """The one grant, as `create_service_client_token` takes it."""
+
+        data = self.cleaned_data
+        return {
+            "tenant_id": data["tenant_id"],
+            "application_id": data["application_id"],
+            "namespace_type": data["namespace_type"],
+            "namespace_id": data["namespace_id"],
+            "namespace_wildcard": bool(data["namespace_wildcard"]),
+            "scopes": list(data["scopes"]),
+        }
+
+    def clean(self):
+        cleaned = super().clean()
+        self._check_namespace(cleaned)
+        if not self.errors:
+            self._check_grant()
+        # Last, and only for an otherwise valid form: a form re-shown for another error keeps
+        # its unused token.
+        if not self.errors:
+            self._check_token(cleaned.get("form_token"))
+        return cleaned
+
+    def _check_namespace(self, cleaned) -> None:
+        # create_service_token's checks, in its order, each on the field to change.
+        namespace_type = cleaned.get("namespace_type")
+        namespace_id = cleaned.get("namespace_id")
+        has_namespace = namespace_type is not None or namespace_id is not None
+        if cleaned.get("namespace_wildcard") and has_namespace:
+            self.add_error(
+                "namespace_wildcard",
+                field_error(
+                    "A wildcard already covers every namespace; leave namespace type and id "
+                    "blank, or turn the wildcard off.",
+                    "invalid_namespace",
+                ),
+            )
+        elif (namespace_type is None) != (namespace_id is None):
+            self.add_error(
+                "namespace_id" if namespace_id is None else "namespace_type",
+                field_error(
+                    "Namespace type and id go together; fill in both, or leave both blank.",
+                    "invalid_namespace",
+                ),
+            )
+        elif namespace_type is not None and cleaned.get("application_id") is None:
+            self.add_error(
+                "application_id",
+                field_error(
+                    "A namespace grant needs an application; fill in application id.",
+                    "invalid_namespace",
+                ),
+            )
+
+    def _check_grant(self) -> None:
+        # The grant as the service will write it, its client excluded (it does not exist yet):
+        # NamespaceScopedModel.clean(), the field limits and the check constraints.
+        grant = ServiceClientGrant(**self.grant())
+        try:
+            grant.full_clean(exclude={"service_client"})
+        except ValidationError as exc:
+            for name, errors in exc.update_error_dict({}).items():
+                self.add_error(name if name in self.fields else None, errors)
+
+    def _check_token(self, token) -> None:
+        try:
+            uuid.UUID(token or "")
+        except ValueError:
+            self.add_error(
+                None,
+                field_error(
+                    "This form has no submission token; open Add service client again.",
+                    "form_token_missing",
+                ),
+            )
+            return
+        used = ServiceClient.objects.filter(**{f"metadata__{FORM_TOKEN_KEY}": token}).first()
+        if used is not None:
+            self.add_error(
+                None,
+                field_error(
+                    change_link(
+                        format_html(
+                            "This form was already submitted and created key {} ({}). If you did "
+                            "not copy it, revoke {} under Service clients and add a new key.",
+                            used.key_prefix,
+                            used.name,
+                            used.key_prefix,
+                        ),
+                        used,
+                    ),
+                    "form_already_submitted",
+                ),
             )

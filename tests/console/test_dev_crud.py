@@ -21,11 +21,12 @@ from django.contrib.admin.widgets import AutocompleteSelect
 from django.core.checks import run_checks
 from django.core.exceptions import PermissionDenied
 from django.core.management import call_command
+from django.template.defaulttags import URLNode
 from django.test import RequestFactory
 from django.utils import timezone
 
 from octoreview.audit.models import AuditLog
-from octoreview.console.admin import PENDING_ADDED
+from octoreview.console.admin import DEMO_KEY_MARK, KEY_NOTE, PENDING_ADDED
 from octoreview.console.base import dev_crud_enabled, entity_label
 from octoreview.console.forms import ReviewForm
 from octoreview.core.audit_context import AuditContext
@@ -45,6 +46,9 @@ from octoreview.media import files
 from octoreview.media.models import MediaStatus, ReviewMedia, StorageLocation
 from octoreview.media.selectors import storage_usage
 from octoreview.reviews.models import Review, ReviewRevision, ReviewStatus
+from octoreview.service_auth import services as key_services
+from octoreview.service_auth.models import ServiceClient, ServiceClientGrant
+from octoreview.service_auth.services import create_service_client_token, revoke_service_client
 from tests.console.conftest import admin_enabled, make_media, make_review
 from tests.test_media import SCOPES, path_of, upload
 from tests.test_media import create_review as api_create_review
@@ -55,6 +59,7 @@ SETTINGS = "/admin/entities/applicationsettings/"
 ENTITIES = "/admin/entities/entity/"
 REVIEWS = "/admin/reviews/review/"
 MEDIA = "/admin/media/reviewmedia/"
+KEYS = "/admin/service_auth/serviceclient/"
 REQUEST_ID = "req_console-test"
 OCTOREVIEW_ADMINS = (
     "entities.applicationsettings",
@@ -67,7 +72,7 @@ OCTOREVIEW_ADMINS = (
     "service_auth.serviceclient",
     "service_auth.serviceclientgrant",
 )
-DEV_ACTIONS = {"deactivate_selected", "delete_media_selected"}
+DEV_ACTIONS = {"deactivate_selected", "delete_media_selected", "revoke_selected"}
 
 
 @pytest.fixture
@@ -144,17 +149,18 @@ def test_with_the_gate_closed_every_model_stays_read_only(console, root_client, 
     setattr(settings, closed, False)
     assert not dev_crud_enabled()
     row = entity()
-    for path in (SETTINGS, ENTITIES, REVIEWS):
+    for path in (SETTINGS, ENTITIES, REVIEWS, KEYS):
         assert root_client.get(f"{path}add/").status_code == 403
         assert root_client.post(f"{path}add/", {}).status_code == 403
     page = root_client.get(f"{ENTITIES}{row.pk}/change/")
     assert page.status_code == 200
     assert page.context["has_change_permission"] is False
     assert root_client.post(f"{ENTITIES}{row.pk}/change/", {"metadata": "{}"}).status_code == 403
-    for path in (ENTITIES, MEDIA):
+    for path in (ENTITIES, MEDIA, KEYS):
         listing = root_client.get(path).content.decode()
         assert "Deactivate selected entities" not in listing
         assert "Delete selected media" not in listing
+        assert "Revoke selected keys" not in listing
     assert audit_actions() == ["entity.created"]
 
 
@@ -195,6 +201,8 @@ def test_with_the_gate_open_the_moderation_actions_stay(dev):
     assert {"approve_selected", "reject_selected", "delete_media_selected"} <= media_actions
     entity_actions = dev.get(ENTITIES).context["action_form"].fields["action"].choices
     assert "deactivate_selected" in {name for name, _ in entity_actions}
+    key_actions = dev.get(KEYS).context["action_form"].fields["action"].choices
+    assert "revoke_selected" in {name for name, _ in key_actions}
 
 
 @pytest.mark.parametrize(
@@ -271,7 +279,7 @@ def test_an_add_form_shows_blank_json_fields(dev):
     assert ">null</textarea>" not in dev.get(f"{REVIEWS}add/").content.decode()
 
 
-@pytest.mark.parametrize("path", [SETTINGS, ENTITIES, REVIEWS])
+@pytest.mark.parametrize("path", [SETTINGS, ENTITIES, REVIEWS, KEYS])
 def test_every_form_field_is_styled_like_the_rest_of_the_console(dev, path):
     # Unfold styles only the fields it generates from model fields; a declared field with a
     # plain Django widget renders as a bare input without a border.
@@ -280,6 +288,11 @@ def test_every_form_field_is_styled_like_the_rest_of_the_console(dev, path):
         pages.append(dev.get(f"{path}{entity().pk}/change/"))
     elif path == REVIEWS:
         pages.append(dev.get(f"{path}{published().pk}/change/"))
+    elif path == KEYS:
+        _, row = create_service_client_token(
+            name="sdk", grants=[{"tenant_id": "demo", "scopes": ["entities:read"]}]
+        )
+        pages.append(dev.get(f"{path}{row.pk}/change/"))
     else:
         row = ApplicationSettings.objects.create(tenant_id="tenant-a", application_id="app-1")
         pages.append(dev.get(f"{path}{row.pk}/change/"))
@@ -1048,3 +1061,255 @@ def test_an_already_deleted_row_alone_never_reads_deleted_zero(dev):
     gone = here(make_media(make_review(), status=MediaStatus.DELETED))
     found = shown(delete(dev, gone))
     assert found == [(messages.INFO, "1 item(s) were already deleted.")]
+
+
+# --- service keys ---------------------------------------------------------------------------
+
+
+def key_form(client) -> dict:
+    """The add form as a browser posts it back: the demo scope and the token the page issued."""
+
+    return {**form_data(client.get(f"{KEYS}add/")), "name": "sdk-test", "scopes": ["entities:read"]}
+
+
+def add_key(client, **values):
+    data = {**key_form(client), **values}
+    return client.post(f"{KEYS}add/", data), data
+
+
+def revoke(client, *rows, confirm=True):
+    data = {"action": "revoke_selected", "_selected_action": [str(row.pk) for row in rows]}
+    if confirm:
+        data["confirm"] = "yes"
+    return client.post(KEYS, data, follow=confirm)
+
+
+def answers(api_client, headers, token, tenant="demo") -> int:
+    return api_client.get(
+        "/api/v1/entities?application_id=storefront", **headers(token, tenant=tenant)
+    ).status_code
+
+
+def test_adding_a_key_shows_it_once_with_its_env_lines(dev, settings, api_client, headers):
+    settings.PUBLIC_BASE_URL = ""
+    response, data = add_key(dev, scopes=["entities:read", "media:write"])
+    assert response.status_code == 200
+    assert "no-store" in response["Cache-Control"].split(", ")
+    client = ServiceClient.objects.get()
+    token = response.context["key"]
+    assert token.startswith(f"ocr_{client.key_prefix}_")
+    page = response.content.decode()
+    assert "Copy this key now; it is not shown again." in page
+    assert "tenant demo, application storefront, global rows only; scopes entities:read, " in page
+    assert (
+        f"OCTOREVIEW_BASE_URL=http://testserver\nOCTOREVIEW_API_KEY={token}\n"
+        "OCTOREVIEW_TENANT_ID=demo\nOCTOREVIEW_APPLICATION_ID=storefront"
+    ) in page
+    assert client.hashed_key not in page
+    assert "hashed_key" not in page
+    grant = client.grants.get()
+    assert (grant.tenant_id, grant.application_id, grant.scopes) == (
+        "demo",
+        "storefront",
+        ["entities:read", "media:write"],
+    )
+    assert client.metadata == {"console_form_token": data["form_token"]}
+    assert answers(api_client, headers, token) == 200
+    # History records the add; like the commands, no octoreview audit row. The key lives on the
+    # response only: not in the session, not in a message.
+    assert change_messages(client) == ["Added."]
+    assert audit_actions() == []
+    assert token not in str(dict(dev.session.items()))
+    assert shown(dev.get(KEYS)) == []
+
+
+def change_messages(row) -> list[str]:
+    return [
+        entry.get_change_message()
+        for entry in LogEntry.objects.filter(object_id=str(row.pk)).order_by("action_time", "id")
+    ]
+
+
+def test_a_tenant_wide_key_names_no_application_and_its_page_stays_read_only(dev):
+    response, _ = add_key(dev, application_id="", namespace_wildcard="on")
+    page = response.content.decode()
+    assert "tenant demo, application every application, every namespace;" in page
+    assert "OCTOREVIEW_APPLICATION_ID" not in page
+    client = ServiceClient.objects.get()
+    view = dev.get(f"{KEYS}{client.pk}/change/")
+    assert view.status_code == 200
+    assert view.context["has_change_permission"] is False
+    assert view.context["dev_crud_note"] is False
+    assert client.hashed_key not in view.content.decode()
+    assert "hashed_key" not in view.content.decode()
+
+
+@pytest.mark.parametrize(
+    ("values", "field", "code"),
+    [
+        (
+            {"namespace_wildcard": "on", "namespace_type": "team", "namespace_id": "a"},
+            "namespace_wildcard",
+            "invalid_namespace",
+        ),
+        ({"namespace_type": "team"}, "namespace_id", "invalid_namespace"),
+        ({"namespace_id": "a"}, "namespace_type", "invalid_namespace"),
+        (
+            {"application_id": "", "namespace_type": "team", "namespace_id": "a"},
+            "application_id",
+            "invalid_namespace",
+        ),
+        ({"scopes": []}, "scopes", "required"),
+        ({"tenant_id": "bad tenant"}, "tenant_id", "invalid"),
+        ({"application_id": "bad app"}, "application_id", "invalid"),
+        (
+            {"expires_at_0": "2000-01-01", "expires_at_1": "00:00:00"},
+            "expires_at",
+            "expiry_in_past",
+        ),
+    ],
+)
+def test_a_grant_outside_the_rules_is_a_field_error(dev, values, field, code):
+    response, _ = add_key(dev, **values)
+    assert response.status_code == 200
+    assert [c for c, _ in errors(response)[field]] == [code]
+    assert not ServiceClient.objects.exists()
+
+
+def test_the_key_form_says_what_it_is_and_opens_on_the_demo_scope(dev):
+    page = dev.get(f"{KEYS}add/")
+    text = page.content.decode()
+    assert KEY_NOTE in text
+    assert "A console key carries one grant, as a manage.py create_service_token key does" in text
+    form = page.context["adminform"].form
+    assert (form.initial["tenant_id"], form.initial["application_id"]) == ("demo", "storefront")
+    assert uuid.UUID(form.initial["form_token"])
+    # Every save answers with the key page, so only Save is offered.
+    assert (page.context["show_save_and_add_another"], page.context["show_save_and_continue"]) == (
+        False,
+        False,
+    )
+    assert "hashed_key" not in form.fields and "key_prefix" not in form.fields
+
+
+def test_two_add_forms_opened_in_turn_both_mint_a_key(dev):
+    first = key_form(dev)
+    second = key_form(dev)
+    assert first["form_token"] != second["form_token"]
+    assert dev.post(f"{KEYS}add/", {**first, "name": "one"}).status_code == 200
+    assert dev.post(f"{KEYS}add/", {**second, "name": "two"}).status_code == 200
+    assert sorted(ServiceClient.objects.values_list("name", flat=True)) == ["one", "two"]
+
+
+def test_a_resubmitted_form_names_the_key_it_made_and_mints_no_second(dev):
+    response, data = add_key(dev)
+    client = ServiceClient.objects.get()
+    again = dev.post(f"{KEYS}add/", data)
+    assert again.status_code == 200
+    ((code, message),) = errors(again)["__all__"]
+    assert code == "form_already_submitted"
+    assert (
+        f"This form was already submitted and created key {client.key_prefix} (sdk-test). If "
+        f"you did not copy it, revoke {client.key_prefix} under Service clients and add a new key."
+    ) in message
+    assert f"{KEYS}{client.pk}/change/" in message
+    assert ServiceClient.objects.count() == 1
+
+
+def test_a_form_reshown_for_a_missing_scope_then_corrected_mints_one_key(dev):
+    data = {**key_form(dev), "scopes": []}
+    reshown = dev.post(f"{KEYS}add/", data)
+    assert [code for code, _ in errors(reshown)["scopes"]] == ["required"]
+    assert reshown.context["adminform"].form["form_token"].value() == data["form_token"]
+    assert dev.post(f"{KEYS}add/", {**data, "scopes": ["entities:read"]}).status_code == 200
+    assert ServiceClient.objects.count() == 1
+
+
+def test_a_form_without_its_token_mints_nothing(dev):
+    response, _ = add_key(dev, form_token="")
+    assert [code for code, _ in errors(response)["__all__"]] == ["form_token_missing"]
+    assert not ServiceClient.objects.exists()
+
+
+def test_a_key_page_that_fails_to_render_mints_nothing(dev, monkeypatch, caplog):
+    data = key_form(dev)
+    secret = "ocr_0badc0de_" + "s" * 43
+    monkeypatch.setattr(key_services, "generate_service_token", lambda: (secret, "0badc0de"))
+
+    def broken(self, context):
+        raise RuntimeError("the page broke")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(URLNode, "render", broken)
+        with caplog.at_level(logging.ERROR, logger="octoreview.console"):
+            response = dev.post(f"{KEYS}add/", data, HTTP_X_REQUEST_ID=REQUEST_ID)
+    assert response.status_code == 500
+    assert "no-store" in response["Cache-Control"].split(", ")
+    body = response.content.decode()
+    assert f"The key page failed; no key was created (request {REQUEST_ID})." in body
+    assert secret not in body
+    assert not ServiceClient.objects.exists()
+    assert not ServiceClientGrant.objects.exists()
+    (record,) = [r for r in caplog.records if r.getMessage() == "console.service_key_page_failed"]
+    assert record.request_id == REQUEST_ID
+    assert secret not in caplog.text
+    # The rolled-back mint left the token unused: the same form, sent again, mints one key.
+    assert dev.post(f"{KEYS}add/", data).status_code == 200
+    assert ServiceClient.objects.count() == 1
+
+
+def test_revoking_keys_confirms_first_then_the_key_answers_401(dev, make_key, api_client, headers):
+    token = make_key(
+        {"tenant_id": "demo", "application_id": "storefront", "scopes": ["entities:read"]},
+        {"tenant_id": "demo", "application_id": "storefront-queue", "scopes": ["media:write"]},
+        name="two-grants",
+    )
+    make_key(
+        {"tenant_id": "demo", "scopes": ["entities:read"]},
+        name="seeded",
+        metadata={"demo_seed": True},
+    )
+    make_key({"tenant_id": "demo", "scopes": ["entities:read"]}, name="old")
+    two, seeded, old = (ServiceClient.objects.get(name=n) for n in ("two-grants", "seeded", "old"))
+    revoke_service_client(old.key_prefix)
+    page = revoke(dev, two, seeded, old, confirm=False)
+    text = page.content.decode()
+    assert "Revoke these keys" in text
+    assert "These keys stop working at once (401). This cannot be undone." in text
+    assert "Revoke keys 3 item(s)" in text
+    assert "tenant demo, application storefront, global rows only; scopes entities:read" in text
+    assert "tenant demo, application storefront-queue, global rows only; scopes media:write" in text
+    assert DEMO_KEY_MARK in text
+    assert "already revoked" in text
+    assert answers(api_client, headers, token) == 200
+    done = revoke(dev, two, seeded, old)
+    assert shown(done) == [
+        (messages.SUCCESS, "Revoked 2 key(s)."),
+        (messages.INFO, "1 key(s) were already revoked."),
+    ]
+    assert answers(api_client, headers, token) == 401
+    assert list(ServiceClient.objects.filter(is_active=True)) == []
+    assert change_messages(two) == ["Revoked from the development console"]
+    assert change_messages(old) == []
+    assert audit_actions() == []
+
+
+def test_revoking_over_the_limit_is_refused(dev):
+    for n in range(101):
+        create_service_client_token(
+            name=f"k{n}", grants=[{"tenant_id": "demo", "scopes": ["entities:read"]}]
+        )
+    response = dev.post(
+        KEYS,
+        {
+            "action": "revoke_selected",
+            "select_across": "1",
+            "index": "0",
+            "_selected_action": [str(ServiceClient.objects.first().pk)],
+        },
+        follow=True,
+    )
+    assert shown(response) == [
+        (messages.ERROR, "Select at most 100 items to revoke at once; this selection has 101.")
+    ]
+    assert ServiceClient.objects.filter(is_active=True).count() == 101

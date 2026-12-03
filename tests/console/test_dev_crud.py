@@ -27,6 +27,7 @@ from django.utils import timezone
 from octoreview.audit.models import AuditLog
 from octoreview.console.admin import PENDING_ADDED
 from octoreview.console.base import dev_crud_enabled, entity_label
+from octoreview.console.forms import ReviewForm
 from octoreview.core.audit_context import AuditContext
 from octoreview.core.namespaces import GLOBAL_SCOPE, scope_from_values
 from octoreview.entities.models import ApplicationSettings, Entity
@@ -840,6 +841,44 @@ def test_a_stale_review_form_is_refused(dev):
     assert [code for code, _ in errors(page)["__all__"]] == ["stale_form"]
     review.refresh_from_db()
     assert review.title == "Elsewhere"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("metadata", {"source": "api"}),
+        ("author_metadata", {"display_name": "Ana"}),
+        ("is_verified_purchase", True),
+    ],
+)
+def test_an_immediate_field_change_since_the_page_opened_makes_the_form_stale(dev, field, value):
+    # These apply without a content version bump, so `version` alone would miss them and the
+    # form's old values (Django compares against the row as it is now) would win.
+    review = published()
+    data = form_data(dev.get(f"{REVIEWS}{review.pk}/change/"))
+    update_review(review.pk, {field: value}, ctx(), tenant_id=review.tenant_id)
+    page = dev.post(f"{REVIEWS}{review.pk}/change/", {**data, "title": "Edited"})
+    assert [code for code, _ in errors(page)["__all__"]] == ["stale_form"]
+    review.refresh_from_db()
+    assert (getattr(review, field), review.title) == (value, None)
+
+
+def test_a_revision_submitted_since_the_page_opened_makes_the_form_stale(dev):
+    review = published()
+    pre_moderation()
+    data = form_data(dev.get(f"{REVIEWS}{review.pk}/change/"))
+    update_review(review.pk, {"body": "From the API"}, ctx(), tenant_id=review.tenant_id)
+    revision = ReviewRevision.objects.get()
+    page = dev.post(f"{REVIEWS}{review.pk}/change/", {**data, "title": "Edited"})
+    assert [code for code, _ in errors(page)["__all__"]] == ["stale_form"]
+    assert list(ReviewRevision.objects.values_list("id", "body")) == [(revision.id, "From the API")]
+
+
+def test_the_stale_check_reloads_the_row_inside_its_own_tenant(dev):
+    review = published()
+    assert ReviewForm(instance=review).initial["opened_at"]
+    review.tenant_id = "tenant-b"  # the same id, read as another tenant's
+    assert ReviewForm(instance=review).initial["opened_at"] is None
 
 
 def test_a_crlf_round_trip_changes_nothing(dev):

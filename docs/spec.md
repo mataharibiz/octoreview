@@ -1047,7 +1047,8 @@ resource keeps the resource message.
   metadata and verified-purchase flag (`update_review`, so under pre-moderation a published
   review's content waits as a revision). Review media: "Delete selected media" (`delete_media`,
   after a confirmation page). The forms run the API's input rules (sections 1 and 3); a form
-  opened before another save of its row is refused (`stale_form`), and a refusal from a service
+  opened before another save of its row (any field; for a review, also a newer pending revision)
+  is refused (`stale_form`), and a refusal from a service
   reloads the page with "Nothing was saved: <message> (<code>; request <id>). Enter the values
   again." No octoreview model gets a delete permission: removal stays a domain action. With any
   of the three off, every octoreview model is read-only as above, and `check --deploy` warns

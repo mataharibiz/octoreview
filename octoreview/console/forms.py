@@ -202,34 +202,39 @@ class ScopeIdsMixin:
 class StaleFormMixin:
     """A change form opened earlier never overwrites newer data.
 
-    The row's `updated_at` (or a review's `version`) rides in a hidden field; a save through the
-    API or another tab between opening and saving makes this form stale. Read without a lock: the
-    sub-second window before the service locks the row is accepted for a development control.
+    The stored row's `updated_at` rides in a hidden field. Every save of the row moves it,
+    whichever fields the save changed (a review's `version` moves only with its content), so a save
+    through the API or another tab between opening and saving makes this form stale. Read without
+    a lock: the sub-second window before the service locks the row is accepted for a development
+    control.
     """
 
-    # The model field compared, and the hidden form field carrying the value the page showed
-    # (`updated_at` is not editable, so Django refuses it as a form field name).
-    stale_field = "updated_at"
+    # The hidden form field carrying the marker the page showed (`updated_at` is not editable, so
+    # Django refuses it as a form field name).
     marker_field = "opened_at"
     stale_what = "row"
 
-    def current_marker(self) -> str:
-        return str(getattr(self.instance, self.stale_field))
+    def stored_row(self):
+        # A reload by primary key still names the tenant (AGENTS.md, Backend Conventions).
+        return type(self.instance).objects.filter(
+            pk=self.instance.pk, tenant_id=self.instance.tenant_id
+        )
+
+    def stored_marker(self) -> str | None:
+        """The stored row's marker, or None once the row is gone."""
+        value = self.stored_row().values_list("updated_at", flat=True).first()
+        return None if value is None else str(value)
 
     def set_marker(self) -> None:
         if self.is_change and self.marker_field in self.fields:
-            self.initial[self.marker_field] = self.current_marker()
+            self.initial[self.marker_field] = self.stored_marker()
 
     def check_stale(self) -> None:
         if not self.is_change or self.marker_field not in self.fields:
             return
         submitted = self.cleaned_data.get(self.marker_field)
-        current = (
-            type(self.instance)
-            .objects.filter(pk=self.instance.pk)
-            .values_list(self.stale_field, flat=True)
-        )
-        if submitted is None or [str(value) for value in current] != [str(submitted)]:
+        current = self.stored_marker()
+        if not submitted or current is None or submitted != current:
             raise ValidationError(STALE_FORM.format(what=self.stale_what), code="stale_form")
 
 
@@ -457,8 +462,6 @@ EDITABLE_REVIEW_FIELDS = (
 
 
 class ReviewForm(StaleFormMixin, ConsoleModelForm):
-    stale_field = "version"
-    marker_field = "version"
     stale_what = "review"
 
     author_id = text_field(strip=False, max_length=255)
@@ -473,7 +476,7 @@ class ReviewForm(StaleFormMixin, ConsoleModelForm):
     source_ref = UntrimmedCharField(
         max_length=255, help_text="An order or booking id; one active review per author and ref."
     )
-    version = forms.IntegerField(widget=forms.HiddenInput, required=False)
+    opened_at = stale_marker_field()
 
     class Meta:
         model = Review
@@ -493,8 +496,11 @@ class ReviewForm(StaleFormMixin, ConsoleModelForm):
         super().__init__(*args, **kwargs)
         self.set_marker()
 
-    def current_marker(self) -> str:
-        return str(self.instance.version)
+    def stored_marker(self) -> str | None:
+        # The pending revision is its own row, and the page shows it: one submitted after the page
+        # opened would be replaced by this form's content edit, so it makes the form stale too.
+        row = self.stored_row().values_list("updated_at", "pending_revision__id").first()
+        return None if row is None else f"{row[0]} {row[1] or '-'}"
 
     def clean_rating(self):
         value = self.cleaned_data.get("rating")
@@ -511,7 +517,11 @@ class ReviewForm(StaleFormMixin, ConsoleModelForm):
         return cleaned
 
     def _clean_change(self) -> None:
-        current = Review.objects.select_related("entity").filter(pk=self.instance.pk).first()
+        current = (
+            Review.objects.select_related("entity")
+            .filter(pk=self.instance.pk, tenant_id=self.instance.tenant_id)
+            .first()
+        )
         if current is None:
             return
         # The page may have opened while the review was editable; a POST is checked against the

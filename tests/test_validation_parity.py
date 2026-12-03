@@ -310,7 +310,7 @@ def change_form(form_class, instance, fields, data):
 
     Form._meta.fields = fields
     for name in list(Form.base_fields):
-        if name not in fields and name not in ("opened_at", "version"):
+        if name not in fields and name != "opened_at":
             del Form.base_fields[name]
     return Form(data=data, instance=instance)
 
@@ -407,7 +407,7 @@ def test_review_change_parity(field, value, accepted):
         "body": "",
         "metadata": "",
         "author_metadata": "",
-        "version": str(review.version),
+        "opened_at": ReviewForm(instance=review).initial["opened_at"],
         field: blank(value),
     }
     form = change_form(ReviewForm, review, fields, data)

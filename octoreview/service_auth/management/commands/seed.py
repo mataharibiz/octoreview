@@ -19,16 +19,13 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from octoreview.core.auth import SCOPES
+from octoreview.service_auth.demo import DEMO_APPLICATION, DEMO_CLIENT_NAME, DEMO_TENANT
 from octoreview.service_auth.models import ServiceClient
 from octoreview.service_auth.services import (
     create_service_client_token,
     hash_service_token,
     revoke_service_client,
 )
-
-DEMO_TENANT = "demo"
-DEMO_APPLICATION = "storefront"
-DEMO_CLIENT_NAME = "octoreview-demo"
 
 
 def demo_clients():

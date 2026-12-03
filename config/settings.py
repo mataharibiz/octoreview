@@ -131,6 +131,11 @@ TEMPLATES = [
 # true; the site admits active superusers only (config/adminsite.py). Off in the image, on in
 # compose (docs/spec.md section 15).
 ADMIN_ENABLED = env_bool("OCTOREVIEW_ADMIN_ENABLED", False)
+# Development-only add, edit and remove in the console (docs/operations.md "Admin console"). The
+# controls exist only while ADMIN_ENABLED, this flag and DEBUG are all true, read per request
+# (octoreview.console.base.dev_crud_enabled); with DEBUG off they stay off and `check --deploy`
+# warns octoreview.W003. Compose and `make run` set it; nothing under deploy/ does.
+ADMIN_DEV_CRUD = env_bool("OCTOREVIEW_ADMIN_DEV_CRUD", False)
 
 
 def _console_link(title: str, icon: str, route: str, description: str) -> dict:
@@ -150,6 +155,9 @@ UNFOLD = {
     "SITE_SUBHEADER": "Operator console",
     "SITE_URL": "https://github.com/octoverse-id/octoreview",
     "SITE_SYMBOL": "reviews",
+    # A "Development CRUD" badge in the header while the development controls are on; None
+    # (no badge) otherwise (TODOS.md ADM-2 can extend it to a per-deployment label).
+    "ENVIRONMENT": "octoreview.console.base.environment_badge",
     # The curated sidebar (octonomy's shape, docs/architecture.md). Every registered model must be
     # listed here: tests/console/test_navigation.py fails on a model without a link. No group is
     # `collapsible`: Unfold 0.102's collapsible header cannot take keyboard focus, so a closed
@@ -208,7 +216,7 @@ UNFOLD = {
                         "Audit logs",
                         "receipt_long",
                         "audit_auditlog",
-                        "Changes made through the API and console moderation, with their actor",
+                        "Changes made through the API and the console, with their actor",
                     ),
                     _console_link(
                         "Outbox events",

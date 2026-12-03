@@ -1,8 +1,10 @@
 """Shared pieces of the operator console, ported from octonomy's `core/admin_base.py`.
 
 The console is a thin presentation layer: it reads models directly, and every write goes
-through the lifecycle services, which enforce the state machine, the version guard and the
-audit + outbox side effects. A service refusal becomes an admin message, never a 500.
+through the domain services, which enforce the state machine, the version guard and the
+audit + outbox side effects. A service refusal becomes a form error or an admin message, never
+a 500. The development controls (add, change and the `dev_crud` actions) exist only while
+`dev_crud_enabled()`.
 """
 
 from __future__ import annotations
@@ -12,11 +14,15 @@ import uuid
 from typing import Any
 from urllib.parse import urlencode
 
+from django import forms
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
+from django.contrib.admin.views.autocomplete import AutocompleteJsonView
 from django.contrib.admin.views.main import IGNORED_PARAMS, PAGE_VAR
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import EmptyPage, Paginator
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponseRedirect
 from django.utils.html import format_html
 from django.utils.text import smart_split, unescape_string_literal
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
@@ -25,6 +31,8 @@ from unfold.views import ChangeList
 from octoreview.console.navigation import queue_requested
 from octoreview.core.audit_context import AuditContext
 from octoreview.core.errors import DomainError
+from octoreview.entities.models import Entity
+from octoreview.service_auth.demo import DEMO_APPLICATION, DEMO_TENANT
 
 # A queue lists the oldest waiting item first, so the next one to decide is on the first page.
 QUEUE_ORDERING = ("created_at", "id")
@@ -53,8 +61,113 @@ def pretty_json(value: Any) -> str:
     return format_html('<pre style="white-space:pre-wrap;margin:0">{}</pre>', text)
 
 
+def dev_crud_enabled() -> bool:
+    """The development controls' gate (docs/operations.md "Admin console").
+
+    The console mounted, `OCTOREVIEW_ADMIN_DEV_CRUD` on and DEBUG on, read per request: with any
+    one off every octoreview model stays read-only, as it was before the controls existed.
+    """
+
+    return bool(settings.ADMIN_ENABLED and settings.ADMIN_DEV_CRUD and settings.DEBUG)
+
+
+def environment_badge(request) -> list[str] | None:
+    """Unfold's `ENVIRONMENT` callback: a header badge while the development controls are on."""
+
+    return ["Development CRUD", "warning"] if dev_crud_enabled() else None
+
+
+class ConsoleRefusal(Exception):
+    """A refusal only the console makes, rendered by the save trap like a `DomainError`.
+
+    Its code is console-local (docs/operations.md "Admin console" lists them), not an API error,
+    so it gets no doc link and docs/errors.md does not list it.
+    """
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+# Codes whose service message names an API call: the save trap shows the console form's wording.
+ENTITY_INACTIVE = "This entity is inactive; reactivate it on its Entities page first."
+REVIEW_EXISTS = (
+    "This author already has a review of this entity (and source ref) that is not removed; "
+    "find it in the Reviews list."
+)
+CONSOLE_WORDING = {"entity_inactive": ENTITY_INACTIVE, "review_exists": REVIEW_EXISTS}
+
+
+def trap_message(request, exc: DomainError | ConsoleRefusal):
+    """ "Nothing was saved: <message> (<code>; request <id>). Enter the values again."
+
+    Built with `format_html`, so the message and every value are escaped; a `DomainError` code
+    links to its entry in docs/errors.md.
+    """
+
+    message = CONSOLE_WORDING.get(exc.code, exc.message).rstrip(".")
+    request_id = getattr(request, "request_id", None) or "unknown"
+    if isinstance(exc, DomainError):
+        code = format_html(
+            '<a href="{}" class="underline">{}</a>',
+            f"{settings.ERROR_DOC_BASE_URL}#{exc.code}",
+            exc.code,
+        )
+    else:
+        code = exc.code
+    return format_html(
+        "Nothing was saved: {} ({}; request {}). Enter the values again.",
+        message,
+        code,
+        request_id,
+    )
+
+
+def entity_label(entity) -> str:
+    """`tenant / application / ns type="<type>" id="<id>" / type/external_id` (or `global`).
+
+    The picker tells apart entities with the same key in different scopes. The namespace parts
+    are JSON-quoted, so ("team:a", "b") and ("team", "a:b") never read alike.
+    """
+
+    if entity.namespace_type is None:
+        scope = "global"
+    else:
+        scope = (
+            f"ns type={json.dumps(entity.namespace_type, ensure_ascii=False)} "
+            f"id={json.dumps(entity.namespace_id, ensure_ascii=False)}"
+        )
+    return (
+        f"{entity.tenant_id} / {entity.application_id} / {scope} / "
+        f"{entity.entity_type}/{entity.external_id}"
+    )
+
+
+class EntityLabelAutocompleteJsonView(AutocompleteJsonView):
+    """The site's autocomplete: entities read as `entity_label` while the controls are on.
+
+    With the gate closed the answer is Django's stock one, as before the controls existed.
+    """
+
+    def serialize_result(self, obj, to_field_name):
+        result = super().serialize_result(obj, to_field_name)
+        if dev_crud_enabled() and isinstance(obj, Entity):
+            result["text"] = entity_label(obj)
+        return result
+
+
 class ReadOnlyModelAdmin(UnfoldModelAdmin):
-    """View, list, search and filter only: every add, change and delete is denied."""
+    """View, list, search and filter only: every add, change and delete is denied.
+
+    The base of every octoreview admin. Its actions are Django's permission-filtered ones, so an
+    action declared `permissions=["dev_crud"]` shows only while the development controls are on,
+    and its change form carries `dev_crud_note` (false here) for `console/dev_note.html`.
+    """
+
+    change_form_before_template = "console/dev_note.html"
+    # The note shown above an add form or an editable change form (DevCrudMixin admins).
+    dev_crud_note: str | None = None
 
     def has_add_permission(self, request) -> bool:
         return False
@@ -65,35 +178,167 @@ class ReadOnlyModelAdmin(UnfoldModelAdmin):
     def has_delete_permission(self, request, obj=None) -> bool:
         return False
 
+    def has_dev_crud_permission(self, request) -> bool:
+        return dev_crud_enabled()
+
+    def delete_model(self, request, obj):
+        # Defense in depth: delete permission is off everywhere, so Django never offers its
+        # delete view or `delete_selected` (a hard QuerySet.delete()); removal is a domain verb.
+        raise PermissionDenied
+
+    def delete_queryset(self, request, queryset):
+        raise PermissionDenied
+
     def get_actions(self, request):
-        return {}
+        return admin.ModelAdmin.get_actions(self, request)
+
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        editable = add or self.has_change_permission(request, obj)
+        context["dev_crud_note"] = (
+            self.dev_crud_note if dev_crud_enabled() and editable and self.dev_crud_note else False
+        )
+        return super().render_change_form(request, context, add, change, form_url, obj)
 
 
 class ModerationModelAdmin(ReadOnlyModelAdmin):
     """Read-only, plus the moderation actions a subclass lists in `actions`."""
 
-    def get_actions(self, request):
-        return admin.ModelAdmin.get_actions(self, request)
+
+def run_each(request, rows, write, done: str, report=None) -> uuid.UUID:
+    """Apply `write(row, ctx)` per row under one operation id; report successes, refusals and
+    selected rows that are no longer in the list. Returns the operation id.
+
+    `report(results)`, given the values `write` returned for the rows that succeeded, replaces
+    the "{done} N item(s)." line.
+    """
+
+    operation_id = uuid.uuid4()
+    ctx = admin_audit_context(request, operation_id)
+    results = []
+    ran = []
+    for row in rows:
+        ran.append(row)
+        try:
+            result = write(row, ctx)
+        except DomainError as exc:
+            messages.error(request, f"{row}: {exc.message} ({exc.code})")
+        else:
+            results.append(result)
+    if report is not None:
+        report(results)
+    elif results:
+        messages.success(request, f"{done} {len(results)} item(s).")
+    warn_left_the_list(request, ran)
+    return operation_id
+
+
+class ServiceAdminMixin:
+    """Admin writes through a domain service (ported from octonomy's `core/admin_base.py`,
+    commit 2c742c0; docs/architecture.md lists what differs).
+
+    `save_model` never calls `obj.save()`: the service owns the write (its transaction, audit
+    row and outbox event), and the row it returns replaces the form's unsaved instance for
+    Django's History entry and redirect. A refusal that gets past the form is trapped after
+    Django's atomic block rolled the whole submission back.
+    """
+
+    def new_operation(self, request: HttpRequest) -> tuple[uuid.UUID, AuditContext]:
+        operation_id = uuid.uuid4()
+        return operation_id, admin_audit_context(request, operation_id)
+
+    def service_create(self, request, form, ctx: AuditContext):
+        raise NotImplementedError
+
+    def service_update(self, request, obj, form, ctx: AuditContext):
+        raise NotImplementedError
 
     @staticmethod
-    def run_each(request, rows, write, done: str) -> None:
-        """Apply `write(row, ctx)` per row under one operation id; report successes, refusals and
-        selected rows that are no longer in the list."""
+    def sync_persisted_instance(target, source) -> None:
+        """Copy the row the service saved, its real primary key included, onto Django's `obj`."""
 
-        ctx = admin_audit_context(request)
-        succeeded = 0
-        ran = []
-        for row in rows:
-            ran.append(row)
-            try:
-                write(row, ctx)
-            except DomainError as exc:
-                messages.error(request, f"{row}: {exc.message} ({exc.code})")
-            else:
-                succeeded += 1
-        if succeeded:
-            messages.success(request, f"{done} {succeeded} item(s).")
-        warn_left_the_list(request, ran)
+        if source is None:
+            return
+        for field in source._meta.concrete_fields:
+            setattr(target, field.attname, getattr(source, field.attname))
+        target._state.adding = False
+        target._state.db = source._state.db
+
+    def save_model(self, request, obj, form, change):
+        operation_id, ctx = self.new_operation(request)
+        # The review change message finds its revision by this id (ReviewAdmin).
+        request.console_operation_id = operation_id
+        if change:
+            persisted = self.service_update(request, obj, form, ctx)
+        else:
+            persisted = self.service_create(request, form, ctx)
+        self.sync_persisted_instance(obj, persisted)
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        # Django runs the POST inside transaction.atomic, so a refusal raised by the service has
+        # rolled back the row, its audit row and its outbox event by the time it reaches here.
+        # The page reloads with its query string (a related-object popup stays a popup); the
+        # typed values are not kept, and the message says so.
+        try:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        except (DomainError, ConsoleRefusal) as exc:
+            messages.error(request, trap_message(request, exc))
+            return HttpResponseRedirect(request.get_full_path())
+
+
+class DevCrudMixin(ServiceAdminMixin):
+    """Add and change through the services while the development controls are on.
+
+    With the gate closed the admin is exactly its read-only self: the stock form, the stock
+    fields and no write permission.
+    """
+
+    # The fields of the add form and of the editable change form (gate open).
+    add_fields: tuple[str, ...] = ()
+    change_fields: tuple[str, ...] = ()
+    # Shown read-only beside `change_fields` (gate open).
+    change_readonly_fields: tuple[str, ...] = ()
+
+    def has_add_permission(self, request) -> bool:
+        return dev_crud_enabled() and bool(self.add_fields)
+
+    def has_change_permission(self, request, obj=None) -> bool:
+        return dev_crud_enabled() and bool(self.change_fields) and self.editable(request, obj)
+
+    def editable(self, request, obj) -> bool:
+        return True
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        if not dev_crud_enabled():
+            # Today's read-only page, field for field.
+            kwargs["form"] = forms.ModelForm
+        return super().get_form(request, obj, change, **kwargs)
+
+    def get_fields(self, request, obj=None):
+        if not dev_crud_enabled():
+            return super().get_fields(request, obj)
+        fields = self.add_fields if obj is None else self.change_fields
+        return [*fields, *self.get_readonly_fields(request, obj)]
+
+    def get_readonly_fields(self, request, obj=None):
+        if not dev_crud_enabled() or obj is None:
+            return super().get_readonly_fields(request, obj)
+        return self.change_readonly_fields
+
+    def get_changeform_initial_data(self, request):
+        # The demo scope first; a `?field=value` in the URL wins, and typed values win over both.
+        initial = {}
+        if "tenant_id" in self.add_fields:
+            initial = {"tenant_id": DEMO_TENANT, "application_id": DEMO_APPLICATION}
+        return {**initial, **super().get_changeform_initial_data(request)}
+
+    def message_user(self, request, message, level=messages.INFO, *args, **kwargs):
+        # A save that needs more than Django's stock "added" / "changed" line puts its own on the
+        # request (`console_message`); it replaces the stock success line once.
+        replacement = getattr(request, "console_message", None)
+        if replacement is not None and level == messages.SUCCESS:
+            request.console_message = None
+            message, level = replacement
+        return super().message_user(request, message, level, *args, **kwargs)
 
 
 # The console's page size, and the most one confirmation page lists: each row posts three

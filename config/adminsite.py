@@ -36,6 +36,12 @@ class OctoreviewAdminSite(UnfoldAdminSite):
         user = getattr(request, "user", None)
         return bool(user is not None and user.is_active and user.is_superuser)
 
+    def autocomplete_view(self, request):
+        # Imported here: this module loads before the app registry is ready (module docstring).
+        from octoreview.console.base import EntityLabelAutocompleteJsonView
+
+        return EntityLabelAutocompleteJsonView.as_view(admin_site=self)(request)
+
     def index(self, request, extra_context=None):
         # Follows the routes, not settings.API_DOCS_ENABLED: the URLconf is built at import, so
         # a setting that disagrees with it cannot raise NoReverseMatch on the console home.

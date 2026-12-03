@@ -117,6 +117,9 @@ def test_namespaced_request_needs_an_application(api_client, make_key, headers):
         {"X-Namespace-Type": "global", "X-Namespace-ID": "m-1"},
         {"X-Namespace-Type": " ", "X-Namespace-ID": "m-1"},
         {"X-Namespace-Type": "merchant", "X-Namespace-ID": "x" * 101},
+        # An empty header is sent, so it is never the global scope (both headers absent).
+        {"X-Namespace-Type": "", "X-Namespace-ID": ""},
+        {"X-Namespace-Type": ""},
     ],
 )
 def test_invalid_namespace_headers(api_client, make_key, headers, ns):

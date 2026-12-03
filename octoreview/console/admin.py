@@ -1,18 +1,23 @@
 """Admin registrations for the operator console (docs/spec.md section 13).
 
-Every model is read-only here: status, rating, counter and version fields change only through
-the lifecycle services. The moderation actions on reviews and media call those services with an
-`admin:<username>` actor. Publishing a review or approving a media item goes through a
-confirmation page that shows the content and carries the review's `version` and
-`media_version`, so the version guard holds: nothing the moderator has not seen goes public
-(spec section 4.4).
+Every model is read-only here unless the development controls are on
+(`console.base.dev_crud_enabled`): then application settings, entities and reviews can be added
+and changed, entities deactivated and media deleted, all through the domain services. Status,
+rating, counter and version fields change only through the lifecycle services. The moderation
+actions on reviews and media call those services with an `admin:<username>` actor. Publishing a
+review or approving a media item goes through a confirmation page that shows the content and
+carries the review's `version` and `media_version`, so the version guard holds: nothing the
+moderator has not seen goes public (spec section 4.4).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 
-from django.contrib import admin
+from django.conf import settings
+from django.contrib import admin, messages
+from django.contrib.admin.options import IS_POPUP_VAR, TO_FIELD_VAR
 from django.db.models import Prefetch, Value, prefetch_related_objects
 from django.db.models.functions import Coalesce, NullIf
 from django.template.response import TemplateResponse
@@ -21,23 +26,48 @@ from django.utils.html import format_html
 
 from octoreview.audit.models import AuditLog
 from octoreview.console.base import (
+    ConsoleRefusal,
+    DevCrudMixin,
     QueueModelAdmin,
     ReadOnlyModelAdmin,
     bounded_selection,
+    dev_crud_enabled,
+    entity_label,
     pretty_json,
+    run_each,
     warn_left_the_list,
 )
+from octoreview.console.forms import (
+    EDITABLE_REVIEW_FIELDS,
+    ApplicationSettingsForm,
+    EntityChoiceField,
+    EntityForm,
+    ReviewForm,
+)
 from octoreview.console.navigation import MEDIA_QUEUE, REVIEW_QUEUE
-from octoreview.entities.models import ApplicationSettings, Entity, ModerationMode
+from octoreview.core.namespaces import scope_from_values
+from octoreview.entities.models import POLICY_FIELDS, ApplicationSettings, Entity, ModerationMode
+from octoreview.entities.services import (
+    SETTINGS_FIELDS,
+    deactivate_entity,
+    get_or_create_entity,
+    put_settings,
+    update_entity,
+)
 from octoreview.events.models import OutboxEvent
 from octoreview.lifecycle import transitions
-from octoreview.lifecycle.media import moderate_media
-from octoreview.lifecycle.services import transition_review
+from octoreview.lifecycle.media import delete_media, moderate_media
+from octoreview.lifecycle.services import NewReview, create_review, transition_review, update_review
 from octoreview.media import files
 from octoreview.media import selectors as media_selectors
 from octoreview.media.models import VISIBLE_MODERATION, MediaStatus, ReviewMedia
-from octoreview.reviews.models import Review, ReviewRevision
+from octoreview.reviews.models import Review, ReviewRevision, ReviewStatus
 from octoreview.service_auth.models import ServiceClient, ServiceClientGrant
+
+# The note above an add form or an editable change form while the development controls are on.
+API_NOTE = "Development only. Applications create and change this through the REST API."
+REVIEW_NOTE = f"{API_NOTE} There, source_ref and a verified purchase need the reviews:attest scope."
+
 
 # --- service keys: an allowlist, so `hashed_key` (or any later secret column) never renders ---
 
@@ -126,11 +156,34 @@ class OutboxEventAdmin(ReadOnlyModelAdmin):
 
 
 @admin.register(ApplicationSettings)
-class ApplicationSettingsAdmin(ReadOnlyModelAdmin):
+class ApplicationSettingsAdmin(DevCrudMixin, ReadOnlyModelAdmin):
     # The third column stays at index 2, so a sorted 1.0.0 bookmark (`?o=2`) keeps working.
     list_display = ("tenant_id", "application_id", "moderation_mode_in_effect", "max_storage_bytes")
     search_fields = ("tenant_id", "application_id")
     ordering = ("tenant_id", "application_id")
+
+    # Development controls: put_settings replaces every field, blank stored as null ("inherit");
+    # blanking every field is the reset, so there is no delete.
+    form = ApplicationSettingsForm
+    dev_crud_note = API_NOTE
+    add_fields = ("tenant_id", "application_id", *SETTINGS_FIELDS)
+    change_fields = SETTINGS_FIELDS
+    change_readonly_fields = ("tenant_id", "application_id")
+
+    def _put(self, form, tenant_id, application_id, ctx):
+        return put_settings(
+            tenant_id=tenant_id,
+            application_id=application_id,
+            values={field: form.cleaned_data[field] for field in SETTINGS_FIELDS},
+            audit_context=ctx,
+        )
+
+    def service_create(self, request, form, ctx):
+        data = form.cleaned_data
+        return self._put(form, data["tenant_id"], data["application_id"], ctx)
+
+    def service_update(self, request, obj, form, ctx):
+        return self._put(form, obj.tenant_id, obj.application_id, ctx)
 
     # Sorts by the mode that applies, the value shown: a null or empty mode sorts with an
     # explicit auto_publish (ApplicationSettings.effective_moderation_mode).
@@ -144,7 +197,7 @@ class ApplicationSettingsAdmin(ReadOnlyModelAdmin):
 
 
 @admin.register(Entity)
-class EntityAdmin(ReadOnlyModelAdmin):
+class EntityAdmin(DevCrudMixin, ReadOnlyModelAdmin):
     list_display = (
         "entity_type",
         "external_id",
@@ -157,13 +210,112 @@ class EntityAdmin(ReadOnlyModelAdmin):
     list_filter = ("is_active",)
     search_fields = ("external_id",)
     ordering = ("tenant_id", "application_id", "entity_type", "external_id")
+    actions = ("deactivate_selected",)
+
+    # Development controls: the key fields are fixed once the entity exists.
+    form = EntityForm
+    dev_crud_note = API_NOTE
+    add_fields = (
+        "tenant_id",
+        "application_id",
+        "namespace_type",
+        "namespace_id",
+        "entity_type",
+        "external_id",
+        "metadata",
+        *POLICY_FIELDS,
+    )
+    change_fields = ("metadata", *POLICY_FIELDS, "is_active")
+    change_readonly_fields = (
+        "tenant_id",
+        "application_id",
+        "namespace_type",
+        "namespace_id",
+        "entity_type",
+        "external_id",
+        "rating_count",
+        "created_at",
+    )
+
+    def service_create(self, request, form, ctx):
+        data = form.cleaned_data
+        entity, created = get_or_create_entity(
+            tenant_id=data["tenant_id"],
+            application_id=data["application_id"],
+            scope_context=scope_from_values(data["namespace_type"], data["namespace_id"]),
+            entity_type=data["entity_type"],
+            external_id=data["external_id"],
+            audit_context=ctx,
+            defaults={field: data[field] for field in ("metadata", *POLICY_FIELDS)},
+        )
+        if not created:
+            # The form found no such entity; another request created it since.
+            raise ConsoleRefusal(
+                "Someone else created this entity a moment ago; find it in the Entities list.",
+                "entity_created_concurrently",
+            )
+        return entity
+
+    def service_update(self, request, obj, form, ctx):
+        values = {field: form.cleaned_data[field] for field in ("metadata", *POLICY_FIELDS)}
+        values["is_active"] = form.cleaned_data["is_active"]
+        return update_entity(Entity.objects.get(pk=obj.pk, tenant_id=obj.tenant_id), values, ctx)
+
+    def response_add(self, request, obj, post_url_continue=None):
+        # The review form's "+" popup: Django would send str(entity) (type/external_id only) to
+        # the picker; it gets the same scoped label as the search results.
+        if IS_POPUP_VAR in request.POST and dev_crud_enabled():
+            opts = obj._meta
+            to_field = request.POST.get(TO_FIELD_VAR)
+            value = obj.serializable_value(str(to_field) if to_field else opts.pk.attname)
+            return TemplateResponse(
+                request,
+                self.popup_response_template
+                or [
+                    f"admin/{opts.app_label}/{opts.model_name}/popup_response.html",
+                    f"admin/{opts.app_label}/popup_response.html",
+                    "admin/popup_response.html",
+                ],
+                {
+                    "popup_response_data": json.dumps(
+                        {"value": str(value), "obj": entity_label(obj)}
+                    )
+                },
+            )
+        return super().response_add(request, obj, post_url_continue)
+
+    @admin.action(description="Deactivate selected entities", permissions=["dev_crud"])
+    def deactivate_selected(self, request, queryset):
+        # Acts at once, like reject, hide and remove: reactivating on the change page undoes it.
+        entities = bounded_selection(request, queryset, "deactivate")
+        if entities is None:
+            return None
+        run_each(
+            request, entities, lambda entity, ctx: deactivate_entity(entity, ctx), "Deactivated"
+        )
+        return None
 
 
 # --- moderation ------------------------------------------------------------------------------
 
 
-def confirm_page(modeladmin, request, queryset, *, action: str, title: str, rows: list[dict]):
-    """The confirmation step: shows what will go public and carries the versions it showed."""
+def confirm_page(
+    modeladmin,
+    request,
+    queryset,
+    *,
+    action: str,
+    title: str,
+    rows: list[dict],
+    heading: str | None = None,
+    consequence: str | None = None,
+    button: str | None = None,
+):
+    """The confirmation step: shows what the action acts on and carries the versions it showed.
+
+    Publish and approve keep the default heading, sentence and button; an action that cannot be
+    undone says so in its own words.
+    """
 
     return TemplateResponse(
         request,
@@ -175,6 +327,13 @@ def confirm_page(modeladmin, request, queryset, *, action: str, title: str, rows
             "rows": rows,
             "opts": modeladmin.model._meta,
             "queryset": queryset,
+            "heading": heading or f"{title}: check the content below",
+            "consequence": consequence
+            or (
+                "Only what is listed here is published. If a review changes before you confirm, "
+                "it is refused and you reload it."
+            ),
+            "button": button or title,
         },
     )
 
@@ -255,8 +414,14 @@ def versions_from(request, review_id) -> tuple[int | None, int | None]:
     return number("version"), number("media_version")
 
 
+PENDING_ADDED = (
+    "Added as pending: the application is in pre-moderation, so the review waits under Reviews, "
+    "'Awaiting moderation', and the rating summary changes only once it is published."
+)
+
+
 @admin.register(Review)
-class ReviewAdmin(QueueModelAdmin):
+class ReviewAdmin(DevCrudMixin, QueueModelAdmin):
     queue = REVIEW_QUEUE
     list_display = (
         "title",
@@ -273,8 +438,138 @@ class ReviewAdmin(QueueModelAdmin):
     ordering = ("-created_at", "-id")
     actions = ("publish_selected", "reject_selected", "hide_selected", "remove_selected")
 
+    # Development controls: add through create_review (its status follows the application's
+    # moderation mode), change through update_review while pending or published.
+    form = ReviewForm
+    dev_crud_note = REVIEW_NOTE
+    add_fields = (
+        "entity",
+        "author_id",
+        "rating",
+        "title",
+        "body",
+        "metadata",
+        "author_metadata",
+        "source_ref",
+        "is_verified_purchase",
+    )
+    change_fields = EDITABLE_REVIEW_FIELDS
+    change_readonly_fields = (
+        "entity",
+        "author_id",
+        "source_ref",
+        "status",
+        "revision_waiting",
+        "created_at",
+    )
+
+    def editable(self, request, obj) -> bool:
+        # A POST is checked against the gate only: a review rejected, hidden or removed after
+        # its page opened gets ReviewForm's `review_not_editable` error, never a 403.
+        if obj is None or request.method == "POST":
+            return True
+        return obj.status in transitions.EDITABLE_STATUSES
+
+    def get_autocomplete_fields(self, request):
+        return ("entity",) if dev_crud_enabled() else ()
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "entity" and dev_crud_enabled():
+            kwargs["form_class"] = EntityChoiceField
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    # Not `pending_revision`: that is ReviewRevision's reverse accessor on Review, which Django
+    # would display instead of this method.
+    @admin.display(description="Pending revision")
+    def revision_waiting(self, obj):
+        revision = ReviewRevision.objects.filter(review_id=obj.pk).first()
+        if revision is None:
+            return "None"
+        return format_html(
+            "Rating {}; title: {}; body: {}; submitted {}. Decided through the API "
+            "(docs/operations.md, 'Deciding a review revision').",
+            revision.rating,
+            revision.title or "(no title)",
+            revision.body or "(no body)",
+            revision.created_at,
+        )
+
+    def service_create(self, request, form, ctx):
+        data = form.cleaned_data
+        review = create_review(
+            data["entity"],
+            NewReview(
+                author_id=data["author_id"],
+                rating=data["rating"],
+                title=data["title"],
+                body=data["body"],
+                metadata=data["metadata"],
+                author_metadata=data["author_metadata"],
+                source_ref=data["source_ref"],
+                is_verified_purchase=data["is_verified_purchase"],
+            ),
+            ctx,
+        )
+        if review.status == ReviewStatus.PENDING:
+            request.console_message = (PENDING_ADDED, messages.INFO)
+        return review
+
+    def service_update(self, request, obj, form, ctx):
+        # Only what the operator changed: an untouched field (a browser's CRLF included, see
+        # forms.PlainTextField) never reaches update_review, so an untouched save writes nothing.
+        values = {
+            name: form.cleaned_data[name]
+            for name in form.changed_data
+            if name in EDITABLE_REVIEW_FIELDS
+        }
+        if not values:
+            return Review.objects.get(pk=obj.pk, tenant_id=obj.tenant_id)
+        replaced = ReviewRevision.objects.filter(review_id=obj.pk).exists()
+        review = update_review(obj.pk, values, ctx, tenant_id=obj.tenant_id)
+        submitted = (
+            AuditLog.objects.filter(
+                tenant_id=review.tenant_id,
+                aggregate_type="review",
+                aggregate_id=str(review.id),
+                action="review.revision_submitted",
+                operation_id=request.console_operation_id,
+            )
+            .values_list("changes", flat=True)
+            .first()
+        )
+        if submitted is not None:
+            waiting = list(submitted.get("fields", []))
+            applied = sorted(set(values) - set(waiting))
+            text = "Saved. "
+            if applied:
+                text += f"Applied now: {', '.join(applied)}. "
+            text += (
+                "Waiting as a pending revision (the application is in pre-moderation): "
+                f"{', '.join(waiting)}. The published text stays until the revision is approved "
+                "through the API (docs/operations.md, 'Deciding a review revision')."
+            )
+            if replaced:
+                text += " It replaced the earlier pending revision."
+            request.console_message = (text, messages.INFO)
+        return review
+
+    # History names a review by id, never its title: erase_author redacts audit rows, and
+    # Django's django_admin_log would otherwise keep the title.
+    def log_addition(self, request, obj, message):
+        return self._history_by_id(super().log_addition(request, obj, message), obj)
+
+    def log_change(self, request, obj, message):
+        return self._history_by_id(super().log_change(request, obj, message), obj)
+
+    @staticmethod
+    def _history_by_id(entry, obj):
+        if entry is not None:
+            entry.object_repr = f"review {obj.pk}"
+            entry.save(update_fields=["object_repr"])
+        return entry
+
     def _transition(self, request, queryset, action: str, done: str) -> None:
-        self.run_each(
+        run_each(
             request,
             queryset,
             lambda review, ctx: transition_review(
@@ -345,7 +640,7 @@ class ReviewAdmin(QueueModelAdmin):
                 expected_media_version=expected_media_version,
             )
 
-        self.run_each(request, reviews, publish, "Published")
+        run_each(request, reviews, publish, "Published")
         return None
 
     @admin.action(description="Reject selected reviews")
@@ -406,6 +701,108 @@ class ReviewRevisionAdmin(ReadOnlyModelAdmin):
         return None if value is None else verbatim(value)
 
 
+OTHER_LOCATION = "other_location"
+NOT_ATTEMPTED = "not_attempted"
+
+
+class MediaDelete:
+    """ "Delete selected media": `delete_media` per row, and an outcome counted by status.
+
+    A row stored under another storage location than this server's is never attempted (the
+    delete would hit this server's store, report success and leave the file). After the first
+    row that stays `deleting` (storage did not confirm) no further storage call is made: a dead
+    backend would otherwise be called once per row. `delete_media` swallows the StorageError,
+    so the request id and media ids reach the log here (`storage.call` lines carry no request id).
+    """
+
+    def __init__(self, request):
+        self.request = request
+        self.failed = False
+
+    def write(self, media, ctx):
+        before = media.status
+        if media.storage_location_id != settings.STORAGE_LOCATION_ID:
+            return media, before, OTHER_LOCATION
+        if self.failed:
+            return media, before, NOT_ATTEMPTED
+        row = delete_media(media.review_id, media.id, ctx, tenant_id=media.tenant_id)
+        if row.status == MediaStatus.DELETING and before != MediaStatus.DELETING:
+            self.failed = True
+        return media, before, row.status
+
+    def run(self, items) -> None:
+        run_each(self.request, items, self.write, "Deleted", report=self.report)
+
+    def report(self, results) -> None:
+        request = self.request
+        gone = (MediaStatus.DELETED, MediaStatus.DELETING)
+        deleted = [
+            m for m, before, after in results if after == MediaStatus.DELETED and before not in gone
+        ]
+        already = [m for m, before, _ in results if before == MediaStatus.DELETED]
+        earlier = [
+            m
+            for m, before, after in results
+            if before == MediaStatus.DELETING and after not in (OTHER_LOCATION, NOT_ATTEMPTED)
+        ]
+        stuck = [
+            m
+            for m, before, after in results
+            if after == MediaStatus.DELETING and before not in gone
+        ]
+        skipped = [m for m, _, after in results if after == NOT_ATTEMPTED]
+        elsewhere: dict[str, int] = {}
+        for media, _, after in results:
+            if after == OTHER_LOCATION:
+                elsewhere[media.storage_location_id] = (
+                    elsewhere.get(media.storage_location_id, 0) + 1
+                )
+        request_id = getattr(request, "request_id", None) or "unknown"
+        if deleted:
+            messages.success(request, f"Deleted {len(deleted)} item(s).")
+        if already:
+            messages.info(request, f"{len(already)} item(s) were already deleted.")
+        if earlier:
+            messages.info(
+                request,
+                f"{len(earlier)} item(s) were already deleting from an earlier attempt; "
+                "cleanup_media retries them.",
+            )
+        for location, count in sorted(elsewhere.items()):
+            messages.warning(
+                request,
+                f"{count} item(s) are stored under location {location}, not "
+                f"{settings.STORAGE_LOCATION_ID}; not attempted.",
+            )
+        if stuck:
+            messages.warning(
+                request,
+                f"{len(stuck)} item(s) are still deleting: the {files.backend_name()} storage "
+                "backend (OCTOREVIEW_STORAGE_BACKEND) did not confirm (request "
+                f"{request_id}; the server log's console.media_delete_incomplete line lists "
+                "them). Selecting them again does not retry. Run cleanup_media once storage is "
+                "back: make cleanup-media with the same overrides you gave make run, docker "
+                "compose exec octoreview python manage.py cleanup_media for Compose "
+                "(docs/operations.md, 'Admin console').",
+            )
+        if skipped:
+            messages.warning(
+                request, f"{len(skipped)} item(s) were not attempted after the first failure."
+            )
+        if stuck or skipped:
+            logger.warning(
+                "console.media_delete_incomplete",
+                extra={
+                    "request_id": getattr(request, "request_id", None),
+                    "event": {
+                        "backend": files.backend_name(),
+                        "still_deleting": [str(m.id) for m in stuck],
+                        "not_attempted": [str(m.id) for m in skipped],
+                    },
+                },
+            )
+
+
 @admin.register(ReviewMedia)
 class ReviewMediaAdmin(QueueModelAdmin):
     queue = MEDIA_QUEUE
@@ -424,7 +821,7 @@ class ReviewMediaAdmin(QueueModelAdmin):
     list_filter = ("status", "moderation_status", "kind")
     search_fields = ("id",)
     ordering = ("-created_at", "-id")
-    actions = ("approve_selected", "reject_selected")
+    actions = ("approve_selected", "reject_selected", "delete_media_selected")
 
     @admin.action(description="Approve selected media (after viewing them)")
     def approve_selected(self, request, queryset):
@@ -480,12 +877,53 @@ class ReviewMediaAdmin(QueueModelAdmin):
             )
             chained[media.review_id] = (expected[0], expected[1] + 1)
 
-        self.run_each(request, items, approve, "Approved")
+        run_each(request, items, approve, "Approved")
+        return None
+
+    @admin.action(
+        description="Delete selected media (development; after confirming)",
+        permissions=["dev_crud"],
+    )
+    def delete_media_selected(self, request, queryset):
+        items = bounded_selection(request, queryset.select_related("review"), "delete")
+        if items is None:
+            return None
+        if request.POST.get("confirm") != "yes":
+            warn_left_the_list(request, items)
+            if not items:
+                return None
+            rows = [
+                {
+                    "id": media.id,
+                    "label": f"{media.kind} {media.content_type}, {media.size_bytes} bytes",
+                    "details": [
+                        f"review {media.review_id}: {media.review.title or '(no title)'}",
+                        f"tenant {media.tenant_id}, application {media.application_id}",
+                        f"status {media.status}, stored under location {media.storage_location_id}",
+                    ],
+                }
+                for media in items
+            ]
+            return confirm_page(
+                self,
+                request,
+                queryset,
+                action="delete_media_selected",
+                title="Delete",
+                rows=rows,
+                heading="Delete these files",
+                consequence=(
+                    "These files are removed from storage; each row stays as deleted for audit. "
+                    "This cannot be undone."
+                ),
+                button="Delete files",
+            )
+        MediaDelete(request).run(items)
         return None
 
     @admin.action(description="Reject selected media")
     def reject_selected(self, request, queryset):
-        self.run_each(
+        run_each(
             request,
             queryset,
             lambda media, ctx: moderate_media(

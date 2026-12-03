@@ -57,6 +57,9 @@ docker run --rm <same environment> octoreview:local python manage.py migrate --n
 **The admin console.** Off by default; `OCTOREVIEW_ADMIN_ENABLED=true` mounts it at `/admin/`
 for superusers ([`operations.md`](operations.md) "Admin console"). Its static files are collected
 at build time and served by the app (WhiteNoise), so nothing else needs to serve `/api/static/`.
+Its development controls (adding and editing data) need DEBUG and stay off in production: leave
+`OCTOREVIEW_ADMIN_DEV_CRUD` unset, as `deploy/.env.production.example` and the manifests do
+(`check --deploy` warns `octoreview.W003` when it is set with DEBUG off).
 
 **The API reference.** On by default, because the contract is public
 ([`spec.md`](spec.md) section 5.4). `/api/docs/redoc/` (Redoc) is for reading and searching the

@@ -46,6 +46,10 @@ class ApplicationSettings(models.Model):
             )
         ]
 
+    def __str__(self) -> str:
+        # The console's messages and History name the row by its scope.
+        return f"{self.tenant_id} / {self.application_id}"
+
     @property
     def effective_moderation_mode(self) -> str:
         return self.moderation_mode or ModerationMode.AUTO_PUBLISH

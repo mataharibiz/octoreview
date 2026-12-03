@@ -52,7 +52,8 @@ own data: names, prices and descriptions stay in your system.
   ([spec 10](docs/spec.md#10-events-and-webhooks)).
 - **Author erasure.** Erase everything one author wrote, media included
   ([spec 9](docs/spec.md#9-erasure-post-authorserase-managepy-erase_author)).
-- **Operator console.** An optional admin console for lookups and moderation
+- **Operator console.** An optional admin console for lookups and moderation, plus adding and
+  editing settings, entities and reviews on a local stack
   ([`docs/operations.md`](docs/operations.md#admin-console)).
 - **HTTP caching.** `ETag` and `304 Not Modified` on reads ([spec 5.3](docs/spec.md#53-caching)).
 - **API reference.** Redoc and Swagger UI pages served by the server itself, with every asset
@@ -117,13 +118,14 @@ curl -sS "$OCTOREVIEW_BASE_URL/api/v1/reviews?application_id=$OCTOREVIEW_APPLICA
 | Health | http://127.0.0.1:8000/api/v1/health/live, `/health/ready` | no key needed |
 | Redoc | http://127.0.0.1:8000/api/docs/redoc/ | Read and search the API reference |
 | Swagger UI | http://127.0.0.1:8000/api/docs/swagger/ | Explore and call endpoints; Try it out on `make run` and `make up` only |
-| Admin console | http://127.0.0.1:8000/admin/ | needs a login, below |
+| Admin console | http://127.0.0.1:8000/admin/ | needs a login, below; adds and edits data on `make run` and `make up` |
 | PostgreSQL | inside the compose network only | not published |
 | RustFS (S3 emulator) | http://127.0.0.1:9000 | only with `make up-s3`; `OCTOREVIEW_S3_PORT` changes the port |
 
 The host and port come from `OCTOREVIEW_BASE_URL` in `.octoreview-dev.env` (`OCTOREVIEW_PORT`,
 or `make run PORT=...`, changes them), and `make up` and `make run` print the docs URL. Keep the
-trailing slash on the docs paths. The `1.0.0` image predates the docs pages: use `make up` or a
+trailing slash on the docs paths. The `1.0.0` image predates the docs pages, and `1.1.0` and
+earlier predate the console's development controls (adding and editing data): use `make up` or a
 later release.
 
 The ports listen on 127.0.0.1 only, because the stack runs with DEBUG on and the emulator uses
@@ -143,6 +145,20 @@ read -rs DJANGO_SUPERUSER_PASSWORD; export DJANGO_SUPERUSER_PASSWORD
 docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD octoreview python manage.py createsuperuser --noinput --username admin --email admin@example.com
 unset DJANGO_SUPERUSER_PASSWORD
 ```
+
+Then try the console with that login:
+
+1. Sign in at http://127.0.0.1:8000/admin/. The header shows a "Development CRUD" badge: the
+   development controls are on.
+2. Entities, "Add entity": keep tenant `demo` and application `storefront`, enter entity type
+   `product` and external id `sku-42`, and save.
+3. Reviews, "Add review": search the entity picker for `sku-42` and pick `demo / storefront /
+   global / product/sku-42`, enter author id `console-1` and rating 5, and save.
+4. The Reviews list shows the review as Published (the demo application publishes at once), and
+   Entities shows `sku-42` with a rating count of 1.
+
+Applications still write through `/api/v1`; the console's controls are for trying things on a
+local stack ([`docs/operations.md`](docs/operations.md#development-controls)).
 
 The demo application publishes reviews at once, so the console's moderation queues start empty;
 [Filling a local moderation queue](docs/operations.md#filling-a-local-moderation-queue) puts
@@ -192,12 +208,31 @@ make run         # http://127.0.0.1:8000 on SQLite, media in ./var/media
 ```
 
 `make run` prints `make run: database sqlite (db.sqlite3), http://127.0.0.1:8000, storage local,
-docs http://127.0.0.1:8000/api/docs/`, migrates, writes `.octoreview-dev.env` with a demo key and serves on 127.0.0.1 only. Then, in a
+docs http://127.0.0.1:8000/api/docs/` and `Console: http://127.0.0.1:8000/admin/ (development
+controls on; first time: make superuser)`, migrates, writes `.octoreview-dev.env` with a demo key and serves on 127.0.0.1 only. Then, in a
 second shell:
 
 ```sh
 make quickstart
 ```
+
+For the admin console, create a login in the same database (it prompts for a username, email and
+password):
+
+```sh
+make superuser
+```
+
+or without prompts (type the password, then Enter; it creates `admin`):
+
+```sh
+read -rs DJANGO_SUPERUSER_PASSWORD; export DJANGO_SUPERUSER_PASSWORD
+make superuser
+unset DJANGO_SUPERUSER_PASSWORD
+```
+
+Then sign in at http://127.0.0.1:8000/admin/. `OCTOREVIEW_ADMIN_DEV_CRUD=false make run` keeps
+the console read-only.
 
 `make run` ignores `PORT` and `DATABASE_URL` from your shell; change them on the make command
 line: `make run PORT=8001`, or `make run DATABASE_URL=postgres://...` for PostgreSQL. The server
@@ -207,7 +242,7 @@ your shell: its `DATABASE_URL` points at a local PostgreSQL, which other targets
 Before a PR, run `make check` (lint, Django checks, the version gate, the docs link check and the
 tests; no Docker or network).
 
-To start over, stop `make run`, then:
+To start over, stop `make run`, then (the console login goes too; `make superuser` again):
 
 ```sh
 rm -rf db.sqlite3 var/media .octoreview-dev.env
@@ -227,6 +262,8 @@ rm -rf db.sqlite3 var/media .octoreview-dev.env
   is unknown to the other. With Docker, run `make dev-env`; without Docker, restart `make run`,
   whose seed replaces a key that is not live.
 - **`make dev-env: the stack is not running; start it with make up`**: run `make up`.
+- **`make superuser: no terminal for the prompts; export DJANGO_SUPERUSER_PASSWORD ...`**: run
+  it from a terminal, or use the form without prompts above.
 - **`make up` fails while it waits for the stack**: `docker compose logs octoreview` names the
   cause.
 - **`seed refuses a real AWS bucket; use the local backend or the compose S3 emulator.`**: the
@@ -448,6 +485,7 @@ names the setting and the fix.
 
 ```sh
 make help            # every target
+make superuser       # a console login for make run
 make check           # the fast gate: no Docker, no network
 make test            # the test suite on SQLite
 make test-postgres   # the test suite on PostgreSQL (needs Docker)

@@ -62,6 +62,9 @@ services:
       # The operator console at /admin/; create a login with
       # `docker compose exec octoreview python manage.py createsuperuser`.
       OCTOREVIEW_ADMIN_ENABLED: "true"
+      # Adding and editing settings, entities and reviews in the console (DEBUG is on here);
+      # `OCTOREVIEW_ADMIN_DEV_CRUD=false make up` keeps it read-only (docs/operations.md).
+      OCTOREVIEW_ADMIN_DEV_CRUD: ${OCTOREVIEW_ADMIN_DEV_CRUD:-true}
       # The API reference at /api/docs/, with Swagger's Try it out on for the demo key;
       # `OCTOREVIEW_API_DOCS_TRY_IT_OUT=false make up` serves the read-only page.
       OCTOREVIEW_API_DOCS_ENABLED: ${OCTOREVIEW_API_DOCS_ENABLED:-true}

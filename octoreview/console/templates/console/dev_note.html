@@ -1,0 +1,17 @@
+{% comment %}
+Above every console change form (ReadOnlyModelAdmin.change_form_before_template). Unfold includes
+it on every change-form page, so it renders only when `dev_crud_note` holds the admin's note:
+while the development controls are on and the page is an add form or an editable change form
+(ReadOnlyModelAdmin.render_change_form). Classes from unfold's precompiled stylesheet only.
+{% endcomment %}
+{% if dev_crud_note %}
+<p class="border border-base-200 leading-relaxed mb-4 px-3 py-2 rounded-default text-sm dark:border-base-700">
+    {{ dev_crud_note }}
+</p>
+{% comment %}
+The stale-form marker (console.forms.StaleFormMixin) is a hidden field kept out of the fieldsets:
+Unfold draws a label row for every field there, hidden ones included. This include sits inside
+the change form's <form>.
+{% endcomment %}
+{% for field in adminform.form.hidden_fields %}{{ field }}{% endfor %}
+{% endif %}

@@ -10,9 +10,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Development controls in the operator console (#83), for a local stack only: add and change
-  application settings, entities and reviews, "Deactivate selected entities", and "Delete
-  selected media" after a confirmation page. Every write goes through the same domain service
-  as the API, with the actor `admin:<username>`, and the forms refuse what the API refuses. They
+  application settings, entities and reviews, "Deactivate selected entities", "Delete selected
+  media" after a confirmation page, and service keys: "Add service client" mints a key with one
+  grant and shows it once, and "Revoke selected keys" retires keys after a confirmation page
+  that lists their grants. Every write goes through the same domain service as the API (for
+  keys, the one `create_service_token` uses), with the actor `admin:<username>`, and the forms
+  refuse what the API refuses. They
   exist only while the console is on, the new `OCTOREVIEW_ADMIN_DEV_CRUD` is true (off by
   default; Compose and `make run` set it) and DEBUG is on; a header badge says so.
   `check --deploy` warns with `octoreview.W003` when the flag is on with DEBUG off. No octoreview

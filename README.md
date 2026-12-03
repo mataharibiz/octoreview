@@ -379,7 +379,10 @@ docker compose exec app python manage.py create_service_token --name storefront 
 ```
 
 Those four scopes cover every [API example](#api-examples). Smaller keys for each job are in
-[spec section 2](docs/spec.md#2-authentication-and-authorization).
+[spec section 2](docs/spec.md#2-authentication-and-authorization). On `make run` and `make up`,
+the console's Service clients page mints one as well ("Add service client"), and "Revoke
+selected keys" retires it
+([`docs/operations.md`](docs/operations.md#development-controls)).
 
 The service key stays on your backend. Your backend sets `author_id` from its own signed-in user
 ([spec section 1](docs/spec.md#1-scoping-and-identity)), and only the signed upload URL from a

@@ -243,9 +243,13 @@ everything through `/api/v1`; nothing here changes the API.
   | `form_already_submitted` | This add-key form already minted a key; the error links to it. |
   | `form_token_missing` | The add-key form lost its one-use token; open "Add service client" again. |
 
-  If the page after "Add service client" fails to render, no key is created and the console
-  answers "The key page failed; no key was created (request <id>)"; the server log's
-  `console.service_key_page_failed` line has the error.
+  If the page after "Add service client" fails, that request creates no key and the console
+  answers "The key page failed; this request created no key (request <id>)"; the server log's
+  `console.service_key_page_failed` line has the error. A double-click on Save sends the form
+  twice and mints one key: on PostgreSQL the second send is refused with
+  `form_already_submitted`, which names the key; on `make run`'s SQLite it can lose the single
+  writer and answer that failed page instead, so check Service clients before adding the key
+  again.
 
   On `make run`'s SQLite database two writes at the same moment (a save while a quickstart
   runs) can fail with "database is locked", SQLite's single writer; save again.

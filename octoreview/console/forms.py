@@ -576,6 +576,20 @@ ONE_GRANT = (
 )
 
 
+def client_minted_by(token: str) -> ServiceClient | None:
+    """The client an add form's token already minted, if any."""
+
+    return ServiceClient.objects.filter(**{f"metadata__{FORM_TOKEN_KEY}": token}).first()
+
+
+def already_submitted(client: ServiceClient) -> str:
+    return (
+        f"This form was already submitted and created key {client.key_prefix} ({client.name}). "
+        f"If you did not copy it, revoke {client.key_prefix} under Service clients and add a "
+        "new key."
+    )
+
+
 class ServiceClientForm(ScopeIdsMixin, ConsoleModelForm):
     """A service key with one grant (`create_service_client_token`).
 
@@ -719,21 +733,12 @@ class ServiceClientForm(ScopeIdsMixin, ConsoleModelForm):
                 ),
             )
             return
-        used = ServiceClient.objects.filter(**{f"metadata__{FORM_TOKEN_KEY}": token}).first()
+        used = client_minted_by(token)
         if used is not None:
             self.add_error(
                 None,
                 field_error(
-                    change_link(
-                        format_html(
-                            "This form was already submitted and created key {} ({}). If you did "
-                            "not copy it, revoke {} under Service clients and add a new key.",
-                            used.key_prefix,
-                            used.name,
-                            used.key_prefix,
-                        ),
-                        used,
-                    ),
+                    change_link(format_html("{}", already_submitted(used)), used),
                     "form_already_submitted",
                 ),
             )

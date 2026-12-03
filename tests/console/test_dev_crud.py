@@ -28,7 +28,7 @@ from django.utils import timezone
 from octoreview.audit.models import AuditLog
 from octoreview.console.admin import DEMO_KEY_MARK, KEY_NOTE, PENDING_ADDED
 from octoreview.console.base import dev_crud_enabled, entity_label
-from octoreview.console.forms import ReviewForm
+from octoreview.console.forms import ReviewForm, ServiceClientForm
 from octoreview.core.audit_context import AuditContext
 from octoreview.core.namespaces import GLOBAL_SCOPE, scope_from_values
 from octoreview.entities.models import ApplicationSettings, Entity
@@ -1216,6 +1216,26 @@ def test_a_resubmitted_form_names_the_key_it_made_and_mints_no_second(dev):
     assert ServiceClient.objects.count() == 1
 
 
+def test_a_second_send_racing_the_first_is_refused_at_the_mint(dev, monkeypatch):
+    # Two sends of one form at the same moment both pass the form's token check before either
+    # commits. Here the first is committed and the second skips that check, as it would have run
+    # before the first commit: the mint looks again, under the user's row lock.
+    response, data = add_key(dev)
+    client = ServiceClient.objects.get()
+    monkeypatch.setattr(ServiceClientForm, "_check_token", lambda self, token: None)
+    second = dev.post(f"{KEYS}add/", data, follow=True, HTTP_X_REQUEST_ID=REQUEST_ID)
+    assert shown(second) == [
+        (
+            messages.ERROR,
+            f"Nothing was saved: This form was already submitted and created key "
+            f"{client.key_prefix} (sdk-test). If you did not copy it, revoke "
+            f"{client.key_prefix} under Service clients and add a new key "
+            f"(form_already_submitted; request {REQUEST_ID}). Enter the values again.",
+        )
+    ]
+    assert ServiceClient.objects.count() == 1
+
+
 def test_a_form_reshown_for_a_missing_scope_then_corrected_mints_one_key(dev):
     data = {**key_form(dev), "scopes": []}
     reshown = dev.post(f"{KEYS}add/", data)
@@ -1246,7 +1266,10 @@ def test_a_key_page_that_fails_to_render_mints_nothing(dev, monkeypatch, caplog)
     assert response.status_code == 500
     assert "no-store" in response["Cache-Control"].split(", ")
     body = response.content.decode()
-    assert f"The key page failed; no key was created (request {REQUEST_ID})." in body
+    assert (
+        f"The key page failed; this request created no key (request {REQUEST_ID}). If the form "
+        "was sent twice, the other send may have created one: check"
+    ) in body
     assert secret not in body
     assert not ServiceClient.objects.exists()
     assert not ServiceClientGrant.objects.exists()

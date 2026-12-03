@@ -20,6 +20,7 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.options import IS_POPUP_VAR, TO_FIELD_VAR
+from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, SuspiciousOperation
 from django.db.models import Prefetch, Value, prefetch_related_objects
 from django.db.models.functions import Coalesce, NullIf
@@ -51,6 +52,8 @@ from octoreview.console.forms import (
     EntityForm,
     ReviewForm,
     ServiceClientForm,
+    already_submitted,
+    client_minted_by,
 )
 from octoreview.console.navigation import MEDIA_QUEUE, REVIEW_QUEUE
 from octoreview.core.namespaces import scope_from_values
@@ -119,12 +122,16 @@ def grant_text(grant) -> str:
 def key_page_failed(request) -> HttpResponse:
     """The add view's answer to any failure: a fixed page, never Django's technical 500 page."""
 
+    # "This request": after a double-click on SQLite, the other send may have minted the key
+    # while this one lost the single writer (ServiceClientAdmin.service_create).
     response = HttpResponseServerError(
         format_html(
             "<!DOCTYPE html><html><head><title>The key page failed</title></head><body><p>The "
-            'key page failed; no key was created (request {}). <a href="{}">Open Add service '
-            "client again</a>.</p></body></html>",
+            "key page failed; this request created no key (request {}). If the form was sent "
+            'twice, the other send may have created one: check <a href="{}">Service clients</a> '
+            'before you <a href="{}">add a key again</a>.</p></body></html>',
             getattr(request, "request_id", None) or "unknown",
+            reverse("admin:service_auth_serviceclient_changelist"),
             reverse("admin:service_auth_serviceclient_add"),
         )
     )
@@ -177,6 +184,16 @@ class ServiceClientAdmin(DevCrudMixin, ReadOnlyModelAdmin):
     def service_create(self, request, form, ctx):
         # Like the commands, a key add writes no octoreview audit row; History records it.
         data = form.cleaned_data
+        # Two sends of one form at the same moment (a double-click) both pass the form's token
+        # check before either commits. Both come from this user, so this user's row serializes
+        # them: on PostgreSQL the second waits here until the first commits, then finds its
+        # token used and is refused by name. SQLite ignores the lock; its single writer fails
+        # the second send instead ("database is locked"), which answers key_page_failed while
+        # the first mints the one key.
+        get_user_model().objects.select_for_update().filter(pk=request.user.pk).first()
+        used = client_minted_by(data["form_token"])
+        if used is not None:
+            raise ConsoleRefusal(already_submitted(used), "form_already_submitted")
         token, client = create_service_client_token(
             name=data["name"],
             grants=[form.grant()],

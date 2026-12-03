@@ -14,11 +14,11 @@ from octoreview.core.errors import (
     DomainError,
     PermissionDeniedError,
 )
-from octoreview.core.models import SCOPE_ID_PATTERN
 from octoreview.core.namespaces import (
     GLOBAL_SCOPE,
     ScopeContext,
 )
+from octoreview.core.validators import scope_id_error
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -131,7 +131,7 @@ def canonical_application_id(request, view) -> str | None:
     if not distinct:
         return None
     application_id = distinct.pop()
-    if not SCOPE_ID_PATTERN.fullmatch(application_id):
+    if scope_id_error(application_id):
         raise DomainError(
             "application_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$; fix the value.",
             {"fields": {"application_id": ["Invalid application_id."]}},

@@ -22,8 +22,8 @@ from octoreview.core.auth import (
     tenant_grants,
 )
 from octoreview.core.errors import DomainError, PermissionDeniedError
-from octoreview.core.models import SCOPE_ID_PATTERN
 from octoreview.core.namespaces import GLOBAL_SCOPE, include_global_from_query, scope_from_headers
+from octoreview.core.validators import scope_id_error
 from octoreview.service_auth.services import authenticate_service_token
 
 LAST_USED_UPDATE_INTERVAL = timedelta(seconds=60)
@@ -55,7 +55,7 @@ class BearerTokenPermission(BasePermission):
                 "X-Tenant-ID is required; send the tenant id header.",
                 {"fields": {"X-Tenant-ID": ["This header is required."]}},
             )
-        if not SCOPE_ID_PATTERN.fullmatch(tenant_id):
+        if scope_id_error(tenant_id):
             raise DomainError(
                 "X-Tenant-ID must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$; fix the header.",
                 {"fields": {"X-Tenant-ID": ["Invalid tenant id."]}},

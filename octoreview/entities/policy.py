@@ -13,6 +13,12 @@ from django.conf import settings
 from octoreview.core.media_types import ALL_CONTENT_TYPES
 from octoreview.entities.models import POLICY_FIELDS, ApplicationSettings, Entity
 
+# 2^53 - 1: inside the bigint column, and exact in every SDK language (JS numbers are doubles).
+MAX_STORAGE_BYTES = 2**53 - 1
+# The lowest max_image_bytes / max_video_bytes. A byte limit of 0 would refuse every upload of
+# that kind behind a size error; max_images / max_videos = 0 (their minimum) says it directly.
+MIN_BYTE_LIMIT = 1
+
 
 @dataclass(frozen=True)
 class MediaPolicy:
@@ -48,6 +54,24 @@ def effective_policy(entity: Entity, app_settings: ApplicationSettings | None) -
         else ALL_CONTENT_TYPES
     )
     return MediaPolicy(**values, allowed_content_types=allowed, sources=sources)
+
+
+def allowed_content_types_error(values) -> str | None:
+    """An `allowed_content_types` list names at least one known type; null (all six) is not a
+    list and never reaches this check."""
+
+    if not isinstance(values, (list, tuple)) or not values:
+        return "Name at least one content type, or null for all six."
+    unknown = [value for value in values if value not in ALL_CONTENT_TYPES]
+    if unknown:
+        return f"Unknown content type: {unknown[0]!r}."
+    return None
+
+
+def normalized_content_types(values) -> list[str]:
+    """Each type once, in `ALL_CONTENT_TYPES` order, so equal sets store and compare equal."""
+
+    return sorted(set(values), key=ALL_CONTENT_TYPES.index)
 
 
 def ceiling_errors(values: dict) -> dict[str, list[str]]:

@@ -13,6 +13,7 @@ from octoreview.core.errors import DomainError, NotFoundError
 from octoreview.core.pagination import OctoreviewLimitOffsetPagination
 from octoreview.core.responses import data_response
 from octoreview.core.validators import (
+    avatar_url_error,
     entity_type_error,
     external_id_error,
     json_object_error,
@@ -58,11 +59,9 @@ class JsonObjectField(serializers.JSONField):
 class AuthorMetadataField(JsonObjectField):
     def to_internal_value(self, data):
         value = super().to_internal_value(data)
-        avatar = value.get("avatar_url")
-        if avatar is not None and (
-            not isinstance(avatar, str) or not avatar.startswith("https://")
-        ):
-            raise serializers.ValidationError("avatar_url must be an https URL.")
+        error = avatar_url_error(value)
+        if error:
+            raise serializers.ValidationError(error)
         return value
 
 

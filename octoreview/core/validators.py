@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+from octoreview.core.models import SCOPE_ID_PATTERN
+
 ENTITY_TYPE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,99}$")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _TEXT_FORBIDDEN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -24,6 +26,24 @@ def external_id_error(value) -> str | None:
 def entity_type_error(value) -> str | None:
     if not isinstance(value, str) or not ENTITY_TYPE_PATTERN.fullmatch(value):
         return "Must match ^[a-z0-9][a-z0-9_.-]{0,99}$."
+    return None
+
+
+def scope_id_error(value) -> str | None:
+    """Tenant and application ids (docs/spec.md section 1). No model or service checks them: the
+    auth layer refuses any other value, so a row written with one is unreachable through the API."""
+
+    if not isinstance(value, str) or not SCOPE_ID_PATTERN.fullmatch(value):
+        return "Must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$."
+    return None
+
+
+def avatar_url_error(author_metadata: dict) -> str | None:
+    """`author_metadata.avatar_url`, when present, is an https URL (docs/spec.md section 3)."""
+
+    avatar = author_metadata.get("avatar_url")
+    if avatar is not None and (not isinstance(avatar, str) or not avatar.startswith("https://")):
+        return "avatar_url must be an https URL."
     return None
 
 

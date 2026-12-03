@@ -34,8 +34,18 @@ def _valid_part(value: str) -> bool:
 
 
 def scope_from_headers(request) -> ScopeContext:
-    namespace_type = request.headers.get("X-Namespace-Type")
-    namespace_id = request.headers.get("X-Namespace-ID")
+    return scope_from_values(
+        request.headers.get("X-Namespace-Type"), request.headers.get("X-Namespace-ID")
+    )
+
+
+def scope_from_values(namespace_type: str | None, namespace_id: str | None) -> ScopeContext:
+    """The namespace partition for one (type, id) pair; the single copy of the header rules.
+
+    Both `None` is the global scope. Only `None` means absent: an empty string is a value that
+    was sent, so it is refused like any other blank part, never read as global.
+    """
+
     if namespace_type is None and namespace_id is None:
         return GLOBAL_SCOPE
     if namespace_type is None or namespace_id is None:

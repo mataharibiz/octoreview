@@ -463,3 +463,65 @@ this file to `server/TODOS.md`. Each item was deferred by the 2026-11-18 /autopl
 - **Effort:** human S / CC S. **Priority:** P3.
 - **Trigger:** two moderators working one queue, or an audit log showing an approve overwritten
   within seconds.
+
+## Added by the admin development controls (2026-12-03, #83)
+
+### ADM-9: Uploading media from the console — DEFERRED
+- **What:** An upload control on a review's change page (development controls only) that runs
+  the upload protocol server-side: intent, the PUT to storage, complete.
+- **Why:** The Review media queue fills only through an API upload, so trying media moderation
+  by hand still needs a key and a curl block.
+- **Pros:** The whole local loop (add, upload, moderate) stays in the browser.
+- **Cons:** A server-side path through a protocol built for clients holding a signed URL; the
+  `s3` backend needs the bytes to pass through the server.
+- **Context:** `docs/operations.md` "Filling a local moderation queue" fills the media queue
+  through the API.
+- **Effort:** human M / CC M. **Priority:** P3.
+- **Trigger:** developers ask for media in the console, or the queue blocks keep breaking.
+
+### ADM-10: The API call behind a console change — DEFERRED
+- **What:** On an add or change page with the controls on, a collapsed `curl` that makes the
+  same change through `/api/v1`.
+- **Why:** The controls are a stepping stone; the application must still make the call.
+- **Pros:** Shows the request an application sends, with the scope it needs.
+- **Cons:** One snippet per form to keep in step with the API; a key never belongs in it.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** developers copy console changes into their application by hand.
+
+### ADM-11: `make queue` fills both moderation queues — DEFERRED
+- **What:** One target that runs the API blocks of "Filling a local moderation queue" against
+  `make run` or `make up`.
+- **Why:** The blocks are long, and their two halves must run in order around a console step.
+- **Pros:** One command to a full queue.
+- **Cons:** A second copy of the blocks' logic, unless the docs call the target.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** the queue blocks are pasted often, or go stale.
+
+### ADM-12: Links from a development write to its audit and outbox rows — DEFERRED
+- **What:** The success message of a console write links to the Audit logs and Outbox events it
+  produced, filtered by its operation id.
+- **Why:** Seeing the events a write emits is half of what a developer tries on a local stack.
+- **Pros:** The ids exist: `request.console_operation_id` and `run_each`'s returned id.
+- **Cons:** Both lists need an operation-id filter.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** developers search Audit logs by time after a console write.
+
+### ADM-13: `create_service_token` refuses what the auth layer never accepts — DEFERRED
+- **What:** The command refuses tenant and application ids outside `SCOPE_ID_PATTERN` and an
+  expiry in the past, as the console's key form will.
+- **Why:** It mints keys that can never authenticate, without saying so.
+- **Pros:** One rule for every way to mint a key.
+- **Cons:** A behaviour change of a management command, so `docs/spec.md` changes first.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** a minted key answers 401 for its own tenant.
+
+### PLT-16: `delete_media` and `cleanup_media` check the storage location — DEFERRED
+- **What:** Both refuse, or skip, a row stored under another storage location than this
+  server's.
+- **Why:** The delete would hit this server's store, report success and leave the file. The
+  console's "Delete selected media" checks the location before it calls `delete_media`; the API
+  and the cleanup job do not.
+- **Pros:** One place guards every path.
+- **Cons:** A lifecycle rule change (spec section 7), and a migrated location needs a way out.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** a second storage location in one database (a backend migration).

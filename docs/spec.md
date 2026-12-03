@@ -1020,8 +1020,8 @@ resource keeps the resource message.
   entities, reviews (moderation actions through the domain services) and media. Status, rating and
   counter fields are read-only in it. `OCTOREVIEW_ADMIN_ENABLED` defaults to off in the production
   image and on in compose. The registrations live in `octoreview.console`, a presentation layer
-  beside `octoreview.api`. Every octoreview model is read-only; Users and Groups are editable
-  Django auth models. The sidebar groups the pages under Moderation, Entities, Diagnostics and
+  beside `octoreview.api`. Every octoreview model is read-only unless the development controls
+  below are on; Users and Groups are editable Django auth models. The sidebar groups the pages under Moderation, Entities, Diagnostics and
   Access, the home page lists the same pages with a line each, and Reviews and Review media each
   have an "Awaiting moderation" tab (pending reviews; ready media pending moderation), oldest
   first. Moderation actions (reviews: publish, reject, hide, remove; media: approve, reject) call
@@ -1036,6 +1036,24 @@ resource keeps the resource message.
   key filters on any of its values. The site admits active superusers only, and `check --deploy` warns (`octoreview.W001`)
   when it is on with DEBUG off. Its home page links to the docs pages (5.4) while they are on.
   [`operations.md`](operations.md) covers enabling it.
+- **Development controls.** For a local stack only: while the console is mounted,
+  `OCTOREVIEW_ADMIN_DEV_CRUD` is on and DEBUG is on (all three read per request), the console also
+  writes, always through the domain services with the `admin:<username>` actor. Application
+  settings: add and change (`put_settings`, every field replaced, a blank field stored as null).
+  Entities: add (`get_or_create_entity`), change metadata, overrides and `is_active`
+  (`update_entity`; the key fields are fixed once the entity exists), and "Deactivate selected
+  entities". Reviews: add (`create_review`, so the status follows the application's moderation
+  mode) and change a pending or published review's rating, title, body, metadata, author
+  metadata and verified-purchase flag (`update_review`, so under pre-moderation a published
+  review's content waits as a revision). Review media: "Delete selected media" (`delete_media`,
+  after a confirmation page). The forms run the API's input rules (sections 1 and 3); a form
+  opened before another save of its row is refused (`stale_form`), and a refusal from a service
+  reloads the page with "Nothing was saved: <message> (<code>; request <id>). Enter the values
+  again." No octoreview model gets a delete permission: removal stays a domain action. With any
+  of the three off, every octoreview model is read-only as above, and `check --deploy` warns
+  (`octoreview.W003`) while the flag is on with DEBUG off. Applications still create and change
+  data only through `/api/v1`, which the controls do not change. [`operations.md`](operations.md)
+  lists each page's controls and the console-local codes.
 
 ## 14. Management commands
 
@@ -1064,7 +1082,13 @@ and the backend is `local` or an emulator (`seed` refuses a real AWS bucket):
 
 `make run` serves without Docker on `127.0.0.1` (SQLite, the `local` backend, DEBUG on). It
 migrates, then writes the same file in place through `seed --dev-env .octoreview-dev.env`.
-`PORT` and `DATABASE_URL` change only on the make command line, never from the shell.
+`PORT` and `DATABASE_URL` change only on the make command line, never from the shell. It also
+mounts the console with its development controls (`OCTOREVIEW_ADMIN_ENABLED` and
+`OCTOREVIEW_ADMIN_DEV_CRUD` true; either turns off from the make command line or the shell, as
+for `make up`), and its banner names the console URL. `make superuser` creates a console login
+in the same database, migrating first: with `DJANGO_SUPERUSER_PASSWORD` set it runs
+`createsuperuser --noinput`, otherwise it prompts, and without a terminal it exits non-zero.
+`make cleanup-media` runs `cleanup_media` against the same database and storage.
 
 ## 15. Configuration
 
@@ -1095,7 +1119,8 @@ migrates, then writes the same file in place through `seed --dev-env .octoreview
 | `OCTOREVIEW_DEFAULT_*`, `OCTOREVIEW_*_CEILING` | 6.1 | |
 | `OCTOREVIEW_OUTBOX_TRANSPORT` | `logging` | `logging` \| `webhook` |
 | `OCTOREVIEW_WEBHOOK_URL`, `OCTOREVIEW_WEBHOOK_SECRET` | required for `webhook` | |
-| `OCTOREVIEW_ADMIN_ENABLED` | false in the image, true in compose | |
+| `OCTOREVIEW_ADMIN_ENABLED` | false in the image; true for `make run` and in compose | |
+| `OCTOREVIEW_ADMIN_DEV_CRUD` | `false`; `true` for `make run` and in compose | the console's development controls (13), only while the console is on and DEBUG is on; `check --deploy` warns (`octoreview.W003`) when it is on with DEBUG off |
 | `OCTOREVIEW_API_DOCS_ENABLED` | `true` | when `false`, the schema and docs routes (5.4) do not exist (the JSON 404, with DEBUG off); `manage.py check` fails with `octoreview.E001` while it is on and `docs/openapi.yaml` is missing (the image runs that check before every command, so the migrate Job and the CronJobs stop too) |
 | `OCTOREVIEW_API_DOCS_TRY_IT_OUT` | `false`; `true` for `make run` and in compose | when `true`, Swagger can send requests; `check --deploy` warns (`octoreview.W002`) when it and the docs are on with DEBUG off |
 | `OCTOREVIEW_DEMO_SEED` | 1 in compose | |

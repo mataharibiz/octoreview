@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Development controls in the operator console (#83), for a local stack only: add and change
+  application settings, entities and reviews, "Deactivate selected entities", and "Delete
+  selected media" after a confirmation page. Every write goes through the same domain service
+  as the API, with the actor `admin:<username>`, and the forms refuse what the API refuses. They
+  exist only while the console is on, the new `OCTOREVIEW_ADMIN_DEV_CRUD` is true (off by
+  default; Compose and `make run` set it) and DEBUG is on; a header badge says so.
+  `check --deploy` warns with `octoreview.W003` when the flag is on with DEBUG off. No octoreview
+  row can be hard-deleted, and `/api/v1`, the OpenAPI document and the SDKs are unchanged.
+- `make run` mounts the console (`/admin/` answered 404 there before) and its banner names the
+  console URL; `OCTOREVIEW_ADMIN_ENABLED=false` or `OCTOREVIEW_ADMIN_DEV_CRUD=false`, from the
+  command line or the shell, turns it or its controls off.
+- `make superuser` creates a console login in `make run`'s database (without prompts when
+  `DJANGO_SUPERUSER_PASSWORD` is set), and `make cleanup-media` runs `cleanup_media` against the
+  same database and storage. `make dev-env` (so `make up`) prints the console URL.
+
 ## [1.1.0] - 2026-12-02
 
 ### Added

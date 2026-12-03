@@ -122,12 +122,18 @@ with the same image and environment as the server:
 ## Admin console
 
 An optional operator console at `/admin/` (django-unfold), for looking things up and moderating
-by hand. The REST API stays the product surface.
+by hand, and on a local stack for adding and editing data. The REST API stays the product
+surface.
 
-- **Turning it on.** Set `OCTOREVIEW_ADMIN_ENABLED=true` (off in the image, on in compose). When
-  off, `/admin/` does not exist. Create a login with
-  `python manage.py createsuperuser` (in compose:
-  `docker compose exec octoreview python manage.py createsuperuser`).
+- **Turning it on.** Set `OCTOREVIEW_ADMIN_ENABLED=true` (off in the image; on for `make run` and
+  in compose). When off, `/admin/` does not exist. Create a login:
+  - `make run`: `make superuser` prompts for a username, email and password, migrating first so
+    it works before the first `make run`. Without a terminal (CI, a script), set the password
+    in the environment: `DJANGO_SUPERUSER_PASSWORD=... make superuser` creates `admin`
+    (`admin@example.com`; `DJANGO_SUPERUSER_USERNAME` and `DJANGO_SUPERUSER_EMAIL` change them).
+    Give it the same `DATABASE_URL=...` you gave `make run`, if any.
+  - Compose: `docker compose exec octoreview python manage.py createsuperuser`.
+  - Anywhere else: `python manage.py createsuperuser` with the server's environment.
 - **Who gets in.** Active superusers only; a staff account without superuser cannot enter.
 - **Finding a page.** The sidebar groups the pages by task: Moderation (Reviews, Review media,
   Review revisions), Entities (Entities, Application settings), Diagnostics (Audit logs, Outbox
@@ -146,9 +152,9 @@ by hand. The REST API stays the product surface.
   application with no settings row, or an empty mode, auto-publishes; Application settings shows
   the mode in effect.
 - **What it does.**
-  - Every octoreview model is read-only: service clients (the key hash never shows), service
-    client grants, entities, application settings, reviews, revisions, media, audit logs and
-    outbox events. Users and Groups are editable Django auth models; their edits show on each
+  - Every octoreview model is read-only unless the development controls are on (below):
+    service clients (the key hash never shows), service client grants, entities, application
+    settings, reviews, revisions, media, audit logs and outbox events. Users and Groups are editable Django auth models; their edits show on each
     account's or group's History page (Django's `django_admin_log`), not in Audit logs. Groups
     grant nothing: the console admits superusers only.
   - Moderation actions call the same lifecycle services as the API, recorded with the actor
@@ -165,30 +171,117 @@ by hand. The REST API stays the product surface.
   `/admin/`). `manage.py check --deploy` warns (`octoreview.W001`) while it is on with DEBUG off.
   Its static files are collected into the image and served by the app.
 
+#### Development controls
+
+On a local stack the console can also add and edit data, so you can try the moderation queues,
+the rating summary or an SDK against rows you made by hand. Applications still create and change
+everything through `/api/v1`; nothing here changes the API.
+
+- **The gate.** The controls exist only while all three hold, read on every request:
+  `OCTOREVIEW_ADMIN_ENABLED=true`, `OCTOREVIEW_ADMIN_DEV_CRUD=true` and `DJANGO_DEBUG=true`.
+  `make run` and Compose set the first two (DEBUG is already on there):
+  `OCTOREVIEW_ADMIN_DEV_CRUD=false make run` or `OCTOREVIEW_ADMIN_DEV_CRUD=false make up` keeps the
+  console read-only. While they are on, the header shows a "Development CRUD" badge and each
+  add or editable change form starts with a note. With any one off, every octoreview page is
+  read-only exactly as above. `manage.py check --deploy` warns (`octoreview.W003`) while the flag
+  is on with DEBUG off: it does nothing there, so unset it.
+- **A published image.** An image from the first release whose CHANGELOG lists the controls
+  has them with `DJANGO_DEBUG=true`, `OCTOREVIEW_ADMIN_ENABLED=true` and
+  `OCTOREVIEW_ADMIN_DEV_CRUD=true`; 1.1.0 and earlier have none.
+- **What each page can change.** Every write goes through the same domain service as the API,
+  with the actor `admin:<username>`, so it leaves the same audit rows and outbox events.
+  - Application settings: add a tenant and application's settings, or change them. A blank
+    field means "inherit" (stored as null), and each field's help names the value that then
+    applies. Blanking every field is the reset; there is no delete. The add form opens with
+    tenant `demo` and application `storefront` (the demo key's), and a link can prefill any
+    field, for example `/admin/entities/applicationsettings/add/?application_id=storefront-queue`.
+  - Entities: add one (tenant, application, an optional namespace type and id, type, external
+    id, metadata, media overrides), change its metadata, overrides and Active flag, or select
+    some and run "Deactivate selected entities" (at most 100; turning Active back on in the
+    change form reactivates one). The key fields are fixed once the entity exists.
+  - Reviews: add one for an entity (search the picker, or add the entity there with "Add
+    another entity" in the menu beside it); its status follows the application's moderation
+    mode, as through the API. Change a pending or published review's rating, title, body,
+    metadata, author metadata and verified-purchase flag. Under pre-moderation, a published
+    review's rating, title and body wait as a pending revision ("Deciding a review revision"
+    below) and the page says which fields applied now and which wait. Rejected, hidden and removed reviews stay read-only. Source ref and the
+    verified-purchase flag need the `reviews:attest` scope through the API; the console is a
+    superuser tool and does not check it.
+  - Review media: "Delete selected media" removes the files from storage after a confirmation
+    page (at most 100); each row stays as `deleted` for audit. A file stored under another
+    storage location than this server's is not attempted. When storage does not confirm, the
+    row stays `deleting`, no further file in that run is attempted, and the message names the
+    request id; the server log's `console.media_delete_incomplete` line lists the media ids.
+    Selecting them again does not retry: run `make cleanup-media` (with the same overrides you
+    gave `make run`) or, for Compose, `docker compose exec octoreview python manage.py
+    cleanup_media` once storage is back.
+- **When a save is refused.** A mistake the form can see (a value outside the API's rules, a key
+  that already exists) is an error beside the field, with what you typed kept. A refusal from a
+  service reloads the page with "Nothing was saved: <message> (<code>; request <id>). Enter the
+  values again."; an API code links to [`errors.md`](errors.md). The console's own codes:
+
+  | Code | Meaning |
+  | --- | --- |
+  | `stale_form` | The row changed since you opened the page (an API call or another tab); reload it and enter the change again. |
+  | `review_not_editable` | The review was rejected, hidden or removed since the page opened. |
+  | `entity_inactive` | The entity is inactive; reactivate it on its Entities page first. |
+  | `settings_exist`, `entity_exists`, `review_exists` | The row already exists; the error links to it. |
+  | `invalid_namespace` | Namespace type and id go together, or both stay blank for global. |
+  | `entity_created_concurrently` | Another request created the same entity a moment before the save. |
+
+  On `make run`'s SQLite database two writes at the same moment (a save while a quickstart
+  runs) can fail with "database is locked", SQLite's single writer; save again.
+- **Starting over.** Nothing is hard-deleted, so to start from an empty database: for `make
+  run`, stop it, `rm -rf db.sqlite3 var/media .octoreview-dev.env`, and run `make run` and `make
+  superuser` again; for Compose, `make down`, `docker compose down -v`, `make up`, and create the
+  login again.
+
 ### Filling a local moderation queue
 
 The queues fill only while an application is in pre-moderation, and the demo application
-auto-publishes. On the Compose stack (`make up`, after `createsuperuser`), these two blocks put
-two reviews in the Reviews queue and one photo in the Review media queue, using the variables
-`make up` writes to `.octoreview-dev.env`. Block 1 saves the application's settings, switches
-only the moderation mode, and creates two reviews:
+auto-publishes.
+
+**From the console** (development controls on: `make run` or `make up`, signed in). This path
+uses its own application, `storefront-queue`, so `storefront` keeps auto-publishing for `make
+quickstart` and the SDK quickstarts:
+
+1. Open <http://127.0.0.1:8000/admin/entities/applicationsettings/add/?application_id=storefront-queue&moderation_mode=pre_moderation>.
+   The form shows tenant `demo`, application `storefront-queue` and moderation mode
+   Pre-moderation. Save: Application settings lists `demo / storefront-queue` in
+   `pre_moderation`.
+2. Entities, "Add entity": tenant `demo`, application `storefront-queue`, entity type `product`,
+   external id `sku-queue-1`. Save: the list shows `product / sku-queue-1`.
+3. Reviews, "Add review": search the entity picker for `sku-queue-1` and pick `demo /
+   storefront-queue / global / product/sku-queue-1`, author id `queue-1`, rating 4, title
+   `Waiting 1`. Save: the message says it was added as pending. Add a second the same way with
+   author id `queue-2` and title `Waiting 2`.
+4. Reviews, "Awaiting moderation" lists the 2 reviews. Select `Waiting 1`, run "Publish selected
+   reviews (after confirming their content)" and confirm: the queue shows 1.
+
+The Review media queue needs an uploaded file, so it fills through the API: the two blocks below
+use the demo key and `storefront`.
+
+**Through the API.** On the Compose stack (`make up`) or `make run`, these two blocks put two
+reviews in the Reviews queue and one photo in the Review media queue, using the variables in
+`.octoreview-dev.env`. Block 1 saves the application's settings, switches only the moderation
+mode, and creates two reviews:
 
 ```sh
 . ./.octoreview-dev.env
 auth=(-H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
 api=$OCTOREVIEW_BASE_URL/api/v1
 app=$OCTOREVIEW_APPLICATION_ID
-curl -sSf "${auth[@]}" "$api/applications/$app/settings" | python3 -c 'import json, sys
+curl -q -sSf "${auth[@]}" "$api/applications/$app/settings" | python3 -c 'import json, sys
 d = json.load(sys.stdin)["data"]
 keys = ("max_images", "max_videos", "max_image_bytes", "max_video_bytes",
         "allowed_content_types", "moderation_mode", "max_storage_bytes")
 print(json.dumps({k: d[k] for k in keys}))' > queue-settings.json
 python3 -c 'import json; d = json.load(open("queue-settings.json"))
 d["moderation_mode"] = "pre_moderation"; print(json.dumps(d))' |
-  curl -sSf -X PUT "${auth[@]}" -H 'Content-Type: application/json' -d @- \
+  curl -q -sSf -X PUT "${auth[@]}" -H 'Content-Type: application/json' -d @- \
     "$api/applications/$app/settings" > /dev/null
 for n in 1 2; do
-  curl -sSf "${auth[@]}" -H 'Content-Type: application/json' "$api/reviews" -d "{
+  curl -q -sSf "${auth[@]}" -H 'Content-Type: application/json' "$api/reviews" -d "{
     \"application_id\": \"$app\", \"entity_type\": \"product\", \"external_id\": \"sku-queue\",
     \"author_id\": \"queue-$n-$(date +%s)\", \"rating\": 4, \"title\": \"Waiting $n\"}" |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["id"])'
@@ -200,36 +293,40 @@ adds a photo to the published review, which waits under Review media, "Awaiting 
 and puts the saved settings back:
 
 ```sh
+(
+# The photo and the signed upload URL stay in a temporary directory, removed when the block ends.
+dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
 . ./.octoreview-dev.env
 auth=(-H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
 api=$OCTOREVIEW_BASE_URL/api/v1
 app=$OCTOREVIEW_APPLICATION_ID
 for id in $(cat queue-reviews.txt); do
-  status=$(curl -sSf "${auth[@]}" "$api/reviews/$id?application_id=$app" |
+  status=$(curl -q -sSf "${auth[@]}" "$api/reviews/$id?application_id=$app" |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["status"])')
   [ "$status" = published ] && review=$id
 done
-python3 - <<'PY'
-import struct, zlib
+python3 - "$dir/photo.png" <<'PY'
+import struct, sys, zlib
 def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
 png += chunk(b"IDAT", zlib.compress(b"\x00\xff\x99\x00")) + chunk(b"IEND", b"")
-open("queue-photo.png", "wb").write(png)
+open(sys.argv[1], "wb").write(png)
 PY
-size=$(wc -c < queue-photo.png | tr -d ' ')
-curl -sSf "${auth[@]}" -H 'Content-Type: application/json' \
+size=$(wc -c < "$dir/photo.png" | tr -d ' ')
+curl -q -sSf "${auth[@]}" -H 'Content-Type: application/json' \
   "$api/reviews/$review/media?application_id=$app" \
-  -d "{\"kind\": \"image\", \"content_type\": \"image/png\", \"size_bytes\": $size}" > queue-intent.json
-media=$(python3 -c 'import json; print(json.load(open("queue-intent.json"))["data"]["media"]["id"])')
-python3 -c 'import json; u = json.load(open("queue-intent.json"))["data"]["upload"]
-print(u["url"]); [print(f"{k}: {v}") for k, v in u["headers"].items()]' > queue-upload.txt
-headers=(); while IFS= read -r h; do headers+=(-H "$h"); done < <(tail -n +2 queue-upload.txt)
-curl -sSf -X PUT "${headers[@]}" --data-binary @queue-photo.png "$(head -n 1 queue-upload.txt)"
-curl -sSf "${auth[@]}" -H 'Content-Type: application/json' -d '{}' > /dev/null \
+  -d "{\"kind\": \"image\", \"content_type\": \"image/png\", \"size_bytes\": $size}" > "$dir/intent.json"
+media=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["data"]["media"]["id"])' "$dir/intent.json")
+python3 -c 'import json, sys; u = json.load(open(sys.argv[1]))["data"]["upload"]
+print(u["url"]); [print(f"{k}: {v}") for k, v in u["headers"].items()]' "$dir/intent.json" > "$dir/upload.txt"
+headers=(); while IFS= read -r h; do headers+=(-H "$h"); done < <(tail -n +2 "$dir/upload.txt")
+curl -q -sSf -X PUT "${headers[@]}" --data-binary @"$dir/photo.png" "$(head -n 1 "$dir/upload.txt")"
+curl -q -sSf "${auth[@]}" -H 'Content-Type: application/json' -d '{}' > /dev/null \
   "$api/reviews/$review/media/$media/complete?application_id=$app"
-curl -sSf -X PUT "${auth[@]}" -H 'Content-Type: application/json' -d @queue-settings.json \
+curl -q -sSf -X PUT "${auth[@]}" -H 'Content-Type: application/json' -d @queue-settings.json \
   "$api/applications/$app/settings" > /dev/null
+)
 ```
 
 Until block 2 restores the settings, the demo application stays in pre-moderation, so
@@ -238,7 +335,7 @@ blocks, restore the settings on their own:
 
 ```sh
 . ./.octoreview-dev.env
-curl -sSf -X PUT -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
+curl -q -sSf -X PUT -H "Authorization: Bearer $OCTOREVIEW_API_KEY" \
   -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" -H 'Content-Type: application/json' \
   -d @queue-settings.json \
   "$OCTOREVIEW_BASE_URL/api/v1/applications/$OCTOREVIEW_APPLICATION_ID/settings"
@@ -260,13 +357,13 @@ api=$OCTOREVIEW_BASE_URL/api/v1
 app=$OCTOREVIEW_APPLICATION_ID
 review=ROW_REVIEW_ID
 revision=ROW_REVISION_ID
-read -r version media_version < <(curl -sSf "${auth[@]}" "$api/reviews/$review?application_id=$app" |
+read -r version media_version < <(curl -q -sSf "${auth[@]}" "$api/reviews/$review?application_id=$app" |
   python3 -c 'import json, sys; d = json.load(sys.stdin)["data"]; print(d["version"], d["media_version"])')
-curl -sS "${auth[@]}" -H 'Content-Type: application/json' \
+curl -q -sS "${auth[@]}" -H 'Content-Type: application/json' \
   "$api/reviews/$review/revision/approve?application_id=$app" \
   -d "{\"revision_id\": \"$revision\", \"expected_version\": $version, \"expected_media_version\": $media_version}"
 # or reject it:
-# curl -sS "${auth[@]}" -H 'Content-Type: application/json' \
+# curl -q -sS "${auth[@]}" -H 'Content-Type: application/json' \
 #   "$api/reviews/$review/revision/reject?application_id=$app" -d "{\"revision_id\": \"$revision\"}"
 ```
 

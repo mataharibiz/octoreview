@@ -111,6 +111,21 @@ def test_kubernetes_uses_a_cloud_backend_and_keeps_the_console_off():
     assert config["data"]["OCTOREVIEW_ADMIN_ENABLED"] == "false"
 
 
+def test_no_deploy_file_turns_on_the_development_controls():
+    # They stay off without DEBUG anyway; a production file that set the flag would only earn
+    # check --deploy's octoreview.W003 (docs/operations.md "Admin console").
+    files = [
+        path
+        for path in (ROOT / "deploy").rglob("*")
+        # Skips local tool state in hidden directories (git-ignored), not dotfiles.
+        if path.is_file()
+        and not any(part.startswith(".") for part in path.relative_to(ROOT).parent.parts)
+    ]
+    assert ROOT / "deploy" / ".env.production.example" in files
+    for path in files:
+        assert "OCTOREVIEW_ADMIN_DEV_CRUD" not in path.read_text(), path
+
+
 def test_the_single_host_stack_binds_loopback_and_migrates_first():
     services = compose_services()
     assert services["app"]["ports"] == ["127.0.0.1:8000:8000"]

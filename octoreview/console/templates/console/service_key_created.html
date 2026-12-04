@@ -1,0 +1,28 @@
+{% extends "admin/base_site.html" %}
+{% comment %}
+The page a console key add answers with (octoreview/console/admin.py
+`ServiceClientAdmin.response_add`): the raw key, once. It is rendered inside the add view's
+atomic block and served `Cache-Control: no-store`; if it fails to render, the mint rolls back and
+the add view answers a fixed page instead (`key_page_failed`). Classes from unfold's precompiled
+stylesheet only.
+{% endcomment %}
+
+{% block content %}
+<div class="flex flex-col gap-4">
+  <h1 class="font-semibold text-lg">Key created: {{ client.name }}</h1>
+  <p><strong>Copy this key now; it is not shown again.</strong></p>
+  <pre class="border border-base-200 p-3 rounded-default overflow-x-auto dark:border-base-700">{{ key }}</pre>
+  <dl class="flex flex-col gap-1">
+    <div><dt class="font-semibold inline">Key prefix:</dt> <dd class="inline">{{ client.key_prefix }}</dd></div>
+    {% for grant in grants %}<div><dt class="font-semibold inline">Grant:</dt> <dd class="inline">{{ grant }}</dd></div>{% endfor %}
+    <div><dt class="font-semibold inline">Expires:</dt> <dd class="inline">{{ client.expires_at|default:"never" }}</dd></div>
+  </dl>
+  <p>The same key as the lines <code>manage.py seed</code> writes to <code>.octoreview-dev.env</code>, for the SDK examples and the docs' <code>curl</code> blocks:</p>
+  <pre class="border border-base-200 p-3 rounded-default overflow-x-auto dark:border-base-700">{{ env_lines }}</pre>
+  <p>Keep them in a file of your own: <code>make run</code> and <code>make dev-env</code> write <code>.octoreview-dev.env</code> with the demo key.</p>
+  <p>
+    <a href="{% url 'admin:service_auth_serviceclient_change' client.pk %}" class="underline">Open this key's page</a>
+    <a href="{% url 'admin:service_auth_serviceclient_changelist' %}" class="ml-3 underline">Back to Service clients</a>
+  </p>
+</div>
+{% endblock %}

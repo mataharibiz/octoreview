@@ -2,7 +2,8 @@
 
 Every model is read-only here unless the development controls are on
 (`console.base.dev_crud_enabled`): then application settings, entities and reviews can be added
-and changed, entities deactivated and media deleted, all through the domain services. Status,
+and changed, entities deactivated, media deleted, and service keys added and revoked, all through
+the domain services. Status,
 rating, counter and version fields change only through the lifecycle services. The moderation
 actions on reviews and media call those services with an `admin:<username>` actor. Publishing a
 review or approving a media item goes through a confirmation page that shows the content and
@@ -15,12 +16,18 @@ from __future__ import annotations
 import json
 import logging
 
+from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.options import IS_POPUP_VAR, TO_FIELD_VAR
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied, SuspiciousOperation
 from django.db.models import Prefetch, Value, prefetch_related_objects
 from django.db.models.functions import Coalesce, NullIf
+from django.http import Http404, HttpResponse, HttpResponseServerError
+from django.shortcuts import render
 from django.template.response import TemplateResponse
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html
 
@@ -39,10 +46,14 @@ from octoreview.console.base import (
 )
 from octoreview.console.forms import (
     EDITABLE_REVIEW_FIELDS,
+    FORM_TOKEN_KEY,
     ApplicationSettingsForm,
     EntityChoiceField,
     EntityForm,
     ReviewForm,
+    ServiceClientForm,
+    already_submitted,
+    client_minted_by,
 )
 from octoreview.console.navigation import MEDIA_QUEUE, REVIEW_QUEUE
 from octoreview.core.namespaces import scope_from_values
@@ -63,6 +74,7 @@ from octoreview.media import selectors as media_selectors
 from octoreview.media.models import VISIBLE_MODERATION, MediaStatus, ReviewMedia
 from octoreview.reviews.models import Review, ReviewRevision, ReviewStatus
 from octoreview.service_auth.models import ServiceClient, ServiceClientGrant
+from octoreview.service_auth.services import create_service_client_token, revoke_service_client
 
 # The note above an add form or an editable change form while the development controls are on.
 API_NOTE = "Development only. Applications create and change this through the REST API."
@@ -71,28 +83,235 @@ REVIEW_NOTE = f"{API_NOTE} There, source_ref and a verified purchase need the re
 
 # --- service keys: an allowlist, so `hashed_key` (or any later secret column) never renders ---
 
+KEY_NOTE = "Development only. Outside development, keys come from manage.py create_service_token."
+SERVICE_CLIENT_FIELDS = (
+    "name",
+    "key_prefix",
+    "is_active",
+    "expires_at",
+    "last_used_at",
+    "created_at",
+    "updated_at",
+    "metadata_pretty",
+)
+DEMO_KEY_MARK = (
+    "demo key in .octoreview-dev.env: restart make run, or run docker compose restart "
+    "octoreview then make dev-env, for a new one"
+)
+
+
+def grant_text(grant) -> str:
+    """One grant as the key page and the revoke confirmation list it."""
+
+    if grant.namespace_wildcard:
+        scope = "every namespace"
+    elif grant.namespace_type is None:
+        scope = "global rows only"
+    else:
+        scope = (
+            f"namespace type={json.dumps(grant.namespace_type, ensure_ascii=False)} "
+            f"id={json.dumps(grant.namespace_id, ensure_ascii=False)}"
+        )
+    application = grant.application_id or "every application"
+    return (
+        f"tenant {grant.tenant_id}, application {application}, {scope}; "
+        f"scopes {', '.join(grant.scopes)}"
+    )
+
+
+def key_page_failed(request) -> HttpResponse:
+    """The add view's answer to any failure: a fixed page, never Django's technical 500 page."""
+
+    # "This request": after a double-click on SQLite, the other send may have minted the key
+    # while this one lost the single writer (ServiceClientAdmin.service_create).
+    response = HttpResponseServerError(
+        format_html(
+            "<!DOCTYPE html><html><head><title>The key page failed</title></head><body><p>The "
+            "key page failed; this request created no key (request {}). If the form was sent "
+            'twice, the other send may have created one: check <a href="{}">Service clients</a> '
+            'before you <a href="{}">add a key again</a>.</p></body></html>',
+            getattr(request, "request_id", None) or "unknown",
+            reverse("admin:service_auth_serviceclient_changelist"),
+            reverse("admin:service_auth_serviceclient_add"),
+        )
+    )
+    response["Cache-Control"] = "no-store"
+    return response
+
 
 @admin.register(ServiceClient)
-class ServiceClientAdmin(ReadOnlyModelAdmin):
+class ServiceClientAdmin(DevCrudMixin, ReadOnlyModelAdmin):
     list_display = ("name", "key_prefix", "is_active", "expires_at", "last_used_at", "created_at")
     list_filter = ("is_active",)
     search_fields = ("name", "key_prefix")
     ordering = ("name", "id")
-    fields = (
-        "name",
-        "key_prefix",
-        "is_active",
-        "expires_at",
-        "last_used_at",
-        "created_at",
-        "updated_at",
-        "metadata_pretty",
-    )
+    fields = SERVICE_CLIENT_FIELDS
     readonly_fields = fields
+    actions = ("revoke_selected",)
+
+    # Development controls: add a key with one grant; a key's own page stays read-only (a name or
+    # expiry edit would need an audited service in the octonomy-copied service_auth).
+    form = ServiceClientForm
+    dev_crud_note = KEY_NOTE
+    add_fields = (
+        "name",
+        "expires_at",
+        "tenant_id",
+        "application_id",
+        "namespace_type",
+        "namespace_id",
+        "namespace_wildcard",
+        "scopes",
+    )
+    change_readonly_fields = SERVICE_CLIENT_FIELDS
 
     @admin.display(description="Metadata")
     def metadata_pretty(self, obj) -> str:
         return pretty_json(obj.metadata)
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        if obj is not None:
+            # A key's page is read-only, field for field the allowlist above.
+            kwargs["form"] = forms.ModelForm
+        return super().get_form(request, obj, change, **kwargs)
+
+    def render_change_form(self, request, context, add=False, change=False, form_url="", obj=None):
+        if add:
+            # Every save answers with the key page (response_add), so only Save is offered.
+            context.update(show_save_and_add_another=False, show_save_and_continue=False)
+        return super().render_change_form(request, context, add, change, form_url, obj)
+
+    def service_create(self, request, form, ctx):
+        # Like the commands, a key add writes no octoreview audit row; History records it.
+        data = form.cleaned_data
+        # Two sends of one form at the same moment (a double-click) both pass the form's token
+        # check before either commits. Both come from this user, so this user's row serializes
+        # them: on PostgreSQL the second waits here until the first commits, then finds its
+        # token used and is refused by name. SQLite ignores the lock; its single writer fails
+        # the second send instead ("database is locked"), which answers key_page_failed while
+        # the first mints the one key.
+        get_user_model().objects.select_for_update().filter(pk=request.user.pk).first()
+        used = client_minted_by(data["form_token"])
+        if used is not None:
+            raise ConsoleRefusal(already_submitted(used), "form_already_submitted")
+        token, client = create_service_client_token(
+            name=data["name"],
+            grants=[form.grant()],
+            expires_at=data["expires_at"],
+            metadata={FORM_TOKEN_KEY: data["form_token"]},
+        )
+        # The raw key lives on this request only, never in the session or a message:
+        # response_add shows it once.
+        request.console_new_key = token
+        return client
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        if object_id is not None:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        try:
+            return super().changeform_view(request, object_id, form_url, extra_context)
+        except (PermissionDenied, Http404, SuspiciousOperation):
+            raise
+        except Exception:
+            # The gate needs DEBUG, and DEBUG's technical 500 page lists frame locals, the raw
+            # key among them once the mint ran. Django's atomic block has rolled the mint back
+            # by now. The JSON log formatter redacts an ocr_ key.
+            logger.exception(
+                "console.service_key_page_failed",
+                extra={"request_id": getattr(request, "request_id", None)},
+            )
+            return key_page_failed(request)
+
+    def response_add(self, request, obj, post_url_continue=None):
+        token = getattr(request, "console_new_key", None)
+        if token is None:
+            return super().response_add(request, obj, post_url_continue)
+        grants = list(obj.grants.all())
+        base_url = settings.PUBLIC_BASE_URL or request.build_absolute_uri("/").rstrip("/")
+        # The lines seed writes to .octoreview-dev.env.
+        env_lines = [
+            f"OCTOREVIEW_BASE_URL={base_url}",
+            f"OCTOREVIEW_API_KEY={token}",
+            f"OCTOREVIEW_TENANT_ID={grants[0].tenant_id}",
+        ]
+        if grants[0].application_id:
+            env_lines.append(f"OCTOREVIEW_APPLICATION_ID={grants[0].application_id}")
+        # Rendered now, not as a lazy TemplateResponse: this runs inside the add view's atomic
+        # block, so a page that fails to render rolls the mint back (changeform_view above).
+        response = render(
+            request,
+            "console/service_key_created.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "Key created",
+                "opts": self.model._meta,
+                "client": obj,
+                "key": token,
+                "grants": [grant_text(grant) for grant in grants],
+                "env_lines": "\n".join(env_lines),
+            },
+        )
+        response["Cache-Control"] = "no-store"
+        return response
+
+    @admin.action(
+        description="Revoke selected keys (development; after confirming)",
+        permissions=["dev_crud"],
+    )
+    def revoke_selected(self, request, queryset):
+        clients = bounded_selection(request, queryset.prefetch_related("grants"), "revoke")
+        if clients is None:
+            return None
+        if request.POST.get("confirm") != "yes":
+            warn_left_the_list(request, clients)
+            if not clients:
+                return None
+            rows = []
+            for client in clients:
+                # Revoking disables the client for every grant it holds, so each is listed.
+                details = [grant_text(grant) for grant in client.grants.all()]
+                if not client.is_active:
+                    details.append("already revoked")
+                if client.metadata.get("demo_seed"):
+                    details.append(DEMO_KEY_MARK)
+                rows.append(
+                    {
+                        "id": client.id,
+                        "label": f"{client.name} ({client.key_prefix})",
+                        "details": details,
+                    }
+                )
+            return confirm_page(
+                self,
+                request,
+                queryset,
+                action="revoke_selected",
+                title="Revoke",
+                rows=rows,
+                heading="Revoke these keys",
+                consequence="These keys stop working at once (401). This cannot be undone.",
+                button="Revoke keys",
+            )
+
+        def revoke(client, ctx):
+            # Like the command, no octoreview audit row; each key revoked now gets a History
+            # entry.
+            if not client.is_active:
+                return False
+            revoke_service_client(client.key_prefix)
+            self.log_change(request, client, "Revoked from the development console")
+            return True
+
+        def report(results):
+            revoked = results.count(True)
+            already = results.count(False)
+            if revoked:
+                messages.success(request, f"Revoked {revoked} key(s).")
+            if already:
+                messages.info(request, f"{already} key(s) were already revoked.")
+
+        run_each(request, clients, revoke, "Revoked", report=report)
+        return None
 
 
 @admin.register(ServiceClientGrant)

@@ -215,6 +215,17 @@ everything through `/api/v1`; nothing here changes the API.
     Selecting them again does not retry: run `make cleanup-media` (with the same overrides you
     gave `make run`) or, for Compose, `docker compose exec octoreview python manage.py
     cleanup_media` once storage is back.
+  - Service clients: "Add service client" mints a key with one grant (tenant, an optional
+    application, global rows, one namespace or the namespace wildcard, and its scopes), as
+    `manage.py create_service_token` does; a client that needs two grants gets two keys. The
+    next page shows the key once, with the same lines `seed` writes to `.octoreview-dev.env`;
+    keep them in a file of your own, since `make run` and `make dev-env` write that file with
+    the demo key. Sending the same form twice (a reload, Back) mints nothing more: the error
+    names the key the first send made. "Revoke selected keys" lists each key's grants on a
+    confirmation page first (at most 100); a revoked key answers 401 at once, and revoking the
+    demo key means restarting `make run`, or `docker compose restart octoreview` then `make
+    dev-env`, for a new one. A key's own page stays read-only, and neither the add nor a revoke
+    writes an audit row (History records both), as with the commands.
 - **When a save is refused.** A mistake the form can see (a value outside the API's rules, a key
   that already exists) is an error beside the field, with what you typed kept. A refusal from a
   service reloads the page with "Nothing was saved: <message> (<code>; request <id>). Enter the
@@ -226,8 +237,19 @@ everything through `/api/v1`; nothing here changes the API.
   | `review_not_editable` | The review was rejected, hidden or removed since the page opened. |
   | `entity_inactive` | The entity is inactive; reactivate it on its Entities page first. |
   | `settings_exist`, `entity_exists`, `review_exists` | The row already exists; the error links to it. |
-  | `invalid_namespace` | Namespace type and id go together, or both stay blank for global. |
+  | `invalid_namespace` | Namespace type and id go together, or both stay blank for global; on a key, a namespace needs an application and cannot go with the wildcard. |
   | `entity_created_concurrently` | Another request created the same entity a moment before the save. |
+  | `expiry_in_past` | A key's expiry must be in the future, or blank for none. |
+  | `form_already_submitted` | This add-key form already minted a key; the error links to it. |
+  | `form_token_missing` | The add-key form lost its one-use token; open "Add service client" again. |
+
+  If the page after "Add service client" fails, that request creates no key and the console
+  answers "The key page failed; this request created no key (request <id>)"; the server log's
+  `console.service_key_page_failed` line has the error. A double-click on Save sends the form
+  twice and mints one key: on PostgreSQL the second send is refused with
+  `form_already_submitted`, which names the key; on `make run`'s SQLite it can lose the single
+  writer and answer that failed page instead, so check Service clients before adding the key
+  again.
 
   On `make run`'s SQLite database two writes at the same moment (a save while a quickstart
   runs) can fail with "database is locked", SQLite's single writer; save again.
@@ -257,9 +279,51 @@ quickstart` and the SDK quickstarts:
    author id `queue-2` and title `Waiting 2`.
 4. Reviews, "Awaiting moderation" lists the 2 reviews. Select `Waiting 1`, run "Publish selected
    reviews (after confirming their content)" and confirm: the queue shows 1.
+5. The Review media queue needs an uploaded file, which goes through the API with a key for
+   `storefront-queue` (the demo key covers only `storefront`). Service clients, "Add service
+   client": name `queue-media`, tenant `demo`, application `storefront-queue`, scope
+   `media:write`. Save: the next page shows the key once.
+6. Open the published review `Waiting 1` from Reviews and copy its id from the address bar
+   (`/admin/reviews/review/<id>/change/`). Fill in the key and that id on the first two lines
+   below and run the block: Review media, "Awaiting moderation" then lists 1 photo.
 
-The Review media queue needs an uploaded file, so it fills through the API: the two blocks below
-use the demo key and `storefront`.
+   ```sh
+   (
+   key='paste the key from step 5'
+   review='paste the review id from step 6'
+   # The photo and the signed upload URL stay in a temporary directory, removed when the block ends.
+   dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+   auth=(-H "Authorization: Bearer $key" -H "X-Tenant-ID: demo")
+   api=http://127.0.0.1:8000/api/v1
+   app=storefront-queue
+   python3 - "$dir/photo.png" <<'PY'
+   import struct, sys, zlib
+   def chunk(kind, data):
+       return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+   png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+   png += chunk(b"IDAT", zlib.compress(b"\x00\xff\x99\x00")) + chunk(b"IEND", b"")
+   open(sys.argv[1], "wb").write(png)
+   PY
+   size=$(wc -c < "$dir/photo.png" | tr -d ' ')
+   curl -q -sSf "${auth[@]}" -H 'Content-Type: application/json' \
+     "$api/reviews/$review/media?application_id=$app" \
+     -d "{\"kind\": \"image\", \"content_type\": \"image/png\", \"size_bytes\": $size}" > "$dir/intent.json"
+   media=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["data"]["media"]["id"])' "$dir/intent.json")
+   python3 -c 'import json, sys; u = json.load(open(sys.argv[1]))["data"]["upload"]
+   print(u["url"]); [print(f"{k}: {v}") for k, v in u["headers"].items()]' "$dir/intent.json" > "$dir/upload.txt"
+   headers=(); while IFS= read -r h; do headers+=(-H "$h"); done < <(tail -n +2 "$dir/upload.txt")
+   curl -q -sSf -X PUT "${headers[@]}" --data-binary @"$dir/photo.png" "$(head -n 1 "$dir/upload.txt")"
+   curl -q -sSf "${auth[@]}" -H 'Content-Type: application/json' -d '{}' > /dev/null \
+     "$api/reviews/$review/media/$media/complete?application_id=$app"
+   )
+   ```
+
+   On another port (`make run PORT=...`, `OCTOREVIEW_PORT`), change `api=` to match.
+7. When you are done, Service clients: select `queue-media`, run "Revoke selected keys (development;
+   after confirming)" and confirm. The key now answers 401.
+
+The blocks below fill the same queues through the API alone, with the demo key and
+`storefront`.
 
 **Through the API.** On the Compose stack (`make up`) or `make run`, these two blocks put two
 reviews in the Reviews queue and one photo in the Review media queue, using the variables in

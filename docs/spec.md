@@ -1046,7 +1046,18 @@ resource keeps the resource message.
   mode) and change a pending or published review's rating, title, body, metadata, author
   metadata and verified-purchase flag (`update_review`, so under pre-moderation a published
   review's content waits as a revision). Review media: "Delete selected media" (`delete_media`,
-  after a confirmation page). The forms run the API's input rules (sections 1 and 3); a form
+  after a confirmation page). Service clients: add a key with one grant
+  (`create_service_client_token`, under `create_service_token`'s grant rules, plus the tenant and
+  application id pattern and a future expiry), shown once on a page served `Cache-Control:
+  no-store` and never stored in the session or a message, and "Revoke selected keys"
+  (`revoke_service_client`, after a confirmation page listing each key's grants); a key's own
+  page stays read-only. A key add and a revoke write no audit row, as with the commands; Django's
+  History records both. Each add form carries a one-use token that the mint stores on the new
+  client, so a resubmitted form is refused and names the key it made. Two sends at the same
+  moment (a double-click) mint one key: the mint locks the signed-in user's row and looks for the
+  token again, so on PostgreSQL the second is refused the same way; SQLite's single writer fails
+  it instead. If the key page fails to render, the mint is rolled back and the view answers a
+  fixed page saying that request created no key, never Django's technical error page. The forms run the API's input rules (sections 1 and 3); a form
   opened before another save of its row (any field; for a review, also a newer pending revision)
   is refused (`stale_form`), and a refusal from a service
   reloads the page with "Nothing was saved: <message> (<code>; request <id>). Enter the values

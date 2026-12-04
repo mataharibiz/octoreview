@@ -508,7 +508,7 @@ this file to `server/TODOS.md`. Each item was deferred by the 2026-11-18 /autopl
 
 ### ADM-13: `create_service_token` refuses what the auth layer never accepts — DEFERRED
 - **What:** The command refuses tenant and application ids outside `SCOPE_ID_PATTERN` and an
-  expiry in the past, as the console's key form will.
+  expiry in the past, as the console's key form does.
 - **Why:** It mints keys that can never authenticate, without saying so.
 - **Pros:** One rule for every way to mint a key.
 - **Cons:** A behaviour change of a management command, so `docs/spec.md` changes first.

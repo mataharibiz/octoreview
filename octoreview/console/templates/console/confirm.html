@@ -3,7 +3,8 @@
 The confirmation step (octoreview/console/admin.py `confirm_page`). For publish and approve it
 lists the content that will go public and posts back the review versions it showed, so the
 lifecycle's version guard refuses anything that changed after this page rendered. The
-development "Delete selected media" action uses it with its own heading, sentence and button. A file whose link could not be signed
+development "Delete selected media" and "Revoke selected keys" actions use it with their own
+heading, sentence and button. A file whose link could not be signed
 gets a line instead of a link (Previews.link). Cancel returns to the list URL the action posted
 from, filters included.
 {% endcomment %}

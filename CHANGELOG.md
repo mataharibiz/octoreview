@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-04
+
 ### Added
 
 - Development controls in the operator console (#83), for a local stack only: add and change
